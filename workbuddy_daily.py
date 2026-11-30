@@ -86,7 +86,10 @@
                              不设＝脚本同级目录（默认）；容器或脚本目录会被
                              重装/升级覆盖时建议指向持久目录
    WORKBUDDY_ACTIVITY_CHAT_FALLBACK
-                             【可选】热力图未计分时是否补一次真实对话（默认 1）
+                            【可选】热力图未计分时是否补一次真实对话（默认 1）
+   WORKBUDDY_ACTIVITY_FORCE_CHAT
+                            【可选】强制跳过合成事件，直接调免费模型完成一次对话点亮
+                            活跃地图/热力图（默认 0；等价 --activity-force-chat）
 
 获取变量值（首次必看）
    ⚠️ WorkBuddy 5.6.2+ 客户端默认开启 AtRestEncryption：认证文件里的 accessToken/refreshToken
@@ -1133,6 +1136,7 @@ MP_TARGET_WAIT_SECONDS = 2.5
 QUERY_ONLY = "--query" in sys.argv
 NO_DESKTOP = "--no-desktop" in sys.argv
 SIGN_RETRY_ONLY = "--sign-retry-only" in sys.argv
+ACTIVITY_FORCE_CHAT = "--activity-force-chat" in sys.argv
 if "--gap" in sys.argv:
     try:
         WRITE_GAP = max(1.0, float(sys.argv[sys.argv.index("--gap") + 1]))
@@ -2377,9 +2381,48 @@ def t_daily_activity(s, uid, nick, log):
                 state = value if isinstance(value, dict) else {}
     except Exception:
         state = {}
+    def _ping():
+        """跑一次真实对话（默认免费模型 glm-5.2）并回读热力图。"""
+        try:
+            ping_conv, _ping_reply, _ping_mid = webchat2(s, "activity", "你好，回答OK即可")
+        except Exception as exc:
+            log("   🔥每日活跃: 真实对话失败 %s" % str(exc)[:60])
+            return False, None
+        if not ping_conv:
+            log("   🔥每日活跃: 真实对话未建立会话")
+            return False, None
+        time.sleep(3)
+        ping_score = _heatmap_today_score(s)
+        return bool(ping_score and ping_score > 0), ping_score
+
     if state.get(uid) == today:
         log("   🔥每日活跃: 今日已上报，跳过")
         return
+
+    # 强制模式：不发合成事件，直接调免费模型完成一次真实对话。
+    # 对应 issue #68 —— 「活跃地图」只认真实对话的账号用这个开关。
+    _force_raw = (os.environ.get("WORKBUDDY_ACTIVITY_FORCE_CHAT") or "").strip().lower()
+    if globals().get("ACTIVITY_FORCE_CHAT", False) or _force_raw in ("1", "true", "yes", "on"):
+        log("   🔥每日活跃: 强制真实对话模式（跳过合成事件）")
+        score = _heatmap_today_score(s)
+        if score and score > 0:
+            log("   🔥每日活跃: 热力图已有点数 %s 分，无需补" % score)
+            ok = True
+        else:
+            ok, score = _ping()
+        if ok:
+            log("   🔥每日活跃: 真实对话已点亮，热力图 %s 分" % score)
+            try:
+                state[uid] = today
+                with open(state_file, "w", encoding="utf-8", newline="\n") as handle:
+                    json.dump(state, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+            except Exception as exc:
+                log("   🔥每日活跃: 本地去重状态保存失败 %s" % str(exc)[:50])
+        else:
+            log("   🔥每日活跃: 真实对话未点亮热力图，下轮继续重试")
+        return
+
     now = int(time.time() * 1000)
     conv_id = _new_conversation_id()
     request_id = _new_message_id()
@@ -2444,16 +2487,9 @@ def t_daily_activity(s, uid, nick, log):
         log("   🔥每日活跃: 热力图已点亮 %s 分" % score)
     elif _env_enabled("WORKBUDDY_ACTIVITY_CHAT_FALLBACK", True):
         log("   🔥每日活跃: 合成事件未计分，尝试一次真实对话兜底")
-        try:
-            conv_id, _reply, _message_id = webchat2(
-                s, "activity", "你好，回答OK即可")
-            if conv_id:
-                time.sleep(3)
-                score = _heatmap_today_score(s)
-                if score and score > 0:
-                    log("   🔥每日活跃: 真实对话兜底成功，热力图 %s 分" % score)
-        except Exception as exc:
-            log("   🔥每日活跃: 真实对话兜底失败 %s" % str(exc)[:60])
+        ok, score = _ping()
+        if ok:
+            log("   🔥每日活跃: 真实对话兜底成功，热力图 %s 分" % score)
     else:
         log("   🔥每日活跃: 合成事件未计分，真实对话兜底已关闭")
 

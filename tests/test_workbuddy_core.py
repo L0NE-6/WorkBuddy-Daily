@@ -2369,6 +2369,62 @@ class CoreBehaviorTests(unittest.TestCase):
             self.assertFalse(Path(state_path).exists())
             self.assertIn("下轮继续重试", " ".join(logs))
 
+    def test_daily_activity_force_chat_skips_synthetic_event(self):
+        """issue #68：强制模式直接调一次免费模型对话，不发合成 chat_request_send。"""
+        calls = {"report": 0, "chat": 0}
+        scores = [0, 15]
+
+        def heatmap_score(session):
+            return scores.pop(0)
+
+        def report(*args, **kwargs):
+            calls["report"] += 1
+            return 200
+
+        def webchat2(session, kind, prompt):
+            calls["chat"] += 1
+            return "conv-id", "OK", "msg-id"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = str(Path(temp_dir) / "activity-state.json")
+            old_state = os.environ.get("WORKBUDDY_ACTIVITY_STATE")
+            old_force = os.environ.get("WORKBUDDY_ACTIVITY_FORCE_CHAT")
+            os.environ["WORKBUDDY_ACTIVITY_STATE"] = state_path
+            os.environ["WORKBUDDY_ACTIVITY_FORCE_CHAT"] = "1"
+            try:
+                module = load_functions(
+                    "_new_conversation_id", "_new_message_id",
+                    "t_daily_activity",
+                    os=os, json=json, time=time, uuid=uuid,
+                    CBDOMAIN="https://www.codebuddy.cn",
+                    WORKBUDDY_UA_CN="WorkBuddy/5.9.3",
+                    beijing_today=lambda: __import__("datetime").date(2026, 11, 30),
+                    _env_enabled=lambda name, default=True: True,
+                    _heatmap_today_score=heatmap_score,
+                    report=report,
+                    webchat2=webchat2,
+                )
+                logs = []
+                session = type("Session", (), {
+                    "get": lambda self, url, **kwargs: FakeResponse(payload={
+                        "data": {"streak": {"days": 2}},
+                    }),
+                })()
+                module["t_daily_activity"](session, "uid-3", "nick", logs.append)
+            finally:
+                for key, old in (("WORKBUDDY_ACTIVITY_STATE", old_state),
+                                 ("WORKBUDDY_ACTIVITY_FORCE_CHAT", old_force)):
+                    if old is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = old
+
+            joined = " ".join(logs)
+            self.assertEqual(0, calls["report"], "强制模式不应发合成事件")
+            self.assertEqual(1, calls["chat"], "应恰好跑一次真实对话")
+            self.assertIn("强制真实对话模式", joined)
+            self.assertTrue(Path(state_path).exists(), "计分确认后应写本地去重状态")
+
     def test_serverchan_sctp_url_and_title_normalization(self):
         posted = {}
 

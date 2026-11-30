@@ -174,6 +174,7 @@ pip3 install requests
 | `WORKBUDDY_MP_GAP` | ⬜ | 可选，mp 对话事件间隔秒数（默认 `45`，调小可提速但可能被上游反作弊回滚） |
 | `WORKBUDDY_ACTIVITY_STATE` | ⬜ | 可选，每日活跃上报的本地去重文件路径 |
 | `WORKBUDDY_ACTIVITY_CHAT_FALLBACK` | ⬜ | 可选，合成活跃事件未点亮热力图时是否补一次真实对话（默认 `1`） |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | ⬜ | 可选，**强制真实对话模式**：跳过合成 `chat_request_send`，直接用免费模型（glm-5.2）跑一次对话点亮「活跃地图/热力图」（默认关闭）。对应 issue #68；也可用 `--activity-force-chat` |
 | `WORKBUDDY_BENEFIT_STATE` | ⬜ | 可选，补偿/礼包本地期次防重文件路径 |
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（`wb_refresh_tokens.json` / `WORKBUDDY_ACCESS_TOKEN.txt` / 补偿防重等）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希 |
@@ -388,6 +389,7 @@ python daily_forward.py daily.log --wx
 | `WORKBUDDY_MP_GAP` | ⬜ | 可选，mp 对话事件之间的间隔秒数（默认 `45`） |
 | `WORKBUDDY_ACTIVITY_STATE` | ⬜ | 可选，每日活跃上报的本地去重文件路径（默认 `workbuddy_activity_state.json`） |
 | `WORKBUDDY_ACTIVITY_CHAT_FALLBACK` | ⬜ | 可选，热力图仍为 0 时是否补一次真实对话（默认开启） |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | ⬜ | 可选，强制真实对话模式：不发合成事件，直接调免费模型完成一次对话点亮活跃地图（默认关闭，等价 `--activity-force-chat`） |
 | `WORKBUDDY_BENEFIT_STATE` | ⬜ | 可选，补偿/礼包本地期次防重文件路径（默认 `workbuddy_benefit_state.json`） |
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（令牌库 `wb_refresh_tokens.json`、`WORKBUDDY_ACCESS_TOKEN.txt`、补偿防重等的默认落点）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希，不保存凭据或用户标识 |
@@ -575,6 +577,8 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 > `400 + 10001` 企业号拒绝、普通 `429`、`500 + code=10000` 或其他业务错误都不会进入该队列；每次到点尝试都有固定上限，网络异常也不会让同一轮无限重跑，不会用长 `sleep` 占住任务进程。
 >
 > 🔥 国内版签到后会补发一条 `chat_request_send` 活跃事件，并以成长热力图 `score > 0` 确认真正计分。HTTP 200 但当天仍为 0 时，默认补一次真实对话再回读；仍未计分则不写本地完成标记，下轮继续重试。
+>
+> 🗺️ **活跃地图 / 热力图只认真实对话时**：默认流程是「先发合成 `chat_request_send` → 回读热力图 → 为 0 再补真实对话」。如果账号的活跃地图只认真实对话（issue #68），加 `WORKBUDDY_ACTIVITY_FORCE_CHAT=1` 或 `python workbuddy_daily.py --activity-force-chat`，脚本会**跳过合成事件**，直接调免费模型 `glm-5.2` 完成一次对话，再用 `score > 0` 回读确认，确认后才写本地完成标记。
 >
 > 💤 签到回执出现 `credit_delayed=true` 时按“积分待入账”处理，不再当成缺少奖励；签到连签仍读取 `streak_days`，不会与成长热力墙的活跃连签混用。
 >
