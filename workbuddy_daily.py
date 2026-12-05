@@ -5324,6 +5324,12 @@ def _campaign_fire(s, uid, nick, spec, task, log):
     if kind == "desktop":
         return _campaign_desktop_same(s, uid, nick, spec, task, log)
     if kind == "app":
+        # 这一类会真跑一轮云端对话（prompt 固定为「你只需要回复"Hi"」），
+        # 会在客户端留下大量 "Simple greeting test" 会话（issue #70）。
+        # 只想要积分、不想被对话记录刷屏的，可以关掉。
+        if _env_enabled("WORKBUDDY_SKIP_CAMPAIGN_APP", False):
+            log("      ⏭️ %s: WORKBUDDY_SKIP_CAMPAIGN_APP=1，跳过（不产生对话）" % task["label"])
+            return False
         return _campaign_app_chat(s, uid, nick, log)
     if kind == "chat":
         return mp_report(s, uid, nick, [mp_chat_event(uid, nick, None)],

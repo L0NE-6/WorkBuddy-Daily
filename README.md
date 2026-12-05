@@ -175,6 +175,7 @@ pip3 install requests
 | `WORKBUDDY_ACTIVITY_STATE` | ⬜ | 可选，每日活跃上报的本地去重文件路径 |
 | `WORKBUDDY_ACTIVITY_CHAT_FALLBACK` | ⬜ | 可选，合成活跃事件未点亮热力图时是否补一次真实对话（默认 `1`） |
 | `WORKBUDDY_ACTIVITY_FORCE_CHAT` | ⬜ | 可选，**强制真实对话模式**：跳过合成 `chat_request_send`，直接用免费模型（glm-5.2）跑一次对话点亮「活跃地图/热力图」（默认关闭）。对应 issue #68；也可用 `--activity-force-chat` |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | ⬜ | 可选，设为 `1` 时跳过星巴克活动的「解锁 App 强大能力」任务 —— 该任务会真跑一轮云端对话（prompt 固定 `你只需要回复"Hi"`），会在客户端留下大量 `Simple greeting test` 会话（issue #70）。跳过则少 100 积分 |
 | `WORKBUDDY_BENEFIT_STATE` | ⬜ | 可选，补偿/礼包本地期次防重文件路径 |
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（`wb_refresh_tokens.json` / `WORKBUDDY_ACCESS_TOKEN.txt` / 补偿防重等）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希 |
@@ -390,6 +391,7 @@ python daily_forward.py daily.log --wx
 | `WORKBUDDY_ACTIVITY_STATE` | ⬜ | 可选，每日活跃上报的本地去重文件路径（默认 `workbuddy_activity_state.json`） |
 | `WORKBUDDY_ACTIVITY_CHAT_FALLBACK` | ⬜ | 可选，热力图仍为 0 时是否补一次真实对话（默认开启） |
 | `WORKBUDDY_ACTIVITY_FORCE_CHAT` | ⬜ | 可选，强制真实对话模式：不发合成事件，直接调免费模型完成一次对话点亮活跃地图（默认关闭，等价 `--activity-force-chat`） |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | ⬜ | 可选，`1` = 跳过星巴克活动里会真跑对话的「解锁 App 强大能力」任务（避免产生 `Simple greeting test` 会话，少 100 积分） |
 | `WORKBUDDY_BENEFIT_STATE` | ⬜ | 可选，补偿/礼包本地期次防重文件路径（默认 `workbuddy_benefit_state.json`） |
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（令牌库 `wb_refresh_tokens.json`、`WORKBUDDY_ACCESS_TOKEN.txt`、补偿防重等的默认落点）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希，不保存凭据或用户标识 |
