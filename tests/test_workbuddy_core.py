@@ -3575,7 +3575,8 @@ class CampaignTaskTests(unittest.TestCase):
             return True
 
         return load_functions(
-            "_campaign_poll", "t_campaigns", time=self._clock(),
+            "_campaign_poll", "t_campaigns", time=self._clock(), os=os,
+            _campaign_app_flush_cleanup=lambda _log: None,
             CAMPAIGN_SPECS=assignment_value("CAMPAIGN_SPECS"),
             CAMPAIGN_POLL=assignment_value("CAMPAIGN_POLL"),
             CAMPAIGN_GAP=assignment_value("CAMPAIGN_GAP"),

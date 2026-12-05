@@ -5199,6 +5199,47 @@ def _campaign_app_terminal(payload):
     return None, None
 
 
+# ── App 云端会话收尾 ──
+# 「解锁 App 强大能力」的判据是「真跑完一轮 App 云端对话」，跑完会在客户端会话列表
+# 里留下一条记录（标题由平台按内容生成，于是成了 "Simple greeting test"）。
+# 这里在判据轮询结束后尽力删掉会话；删不掉不影响任务本身（issue #70）。
+_CAMPAIGN_APP_PENDING_CLEANUP = []
+
+
+def _campaign_app_cleanup(meta, log):
+    """尽力删除 App 云端会话，返回是否删成功。"""
+    sid = str(meta.get("id") or meta.get("sessionId") or "")
+    tok = str(meta.get("token") or "")
+    uid = str(meta.get("uid") or "")
+    if not sid:
+        return False
+    sess = requests.Session()
+    sess.trust_env = False
+    attempts = (
+        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/delete" % sid),
+        ("DELETE", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s" % sid),
+        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/close" % sid),
+    )
+    for method, url in attempts:
+        try:
+            kwargs = {"headers": _campaign_app_headers(tok, uid), "timeout": 20, "verify": True}
+            if method == "POST":
+                kwargs["json"] = {}
+            resp = sess.request(method, url, **kwargs)
+            if resp.status_code < 300:
+                log("      🧹 已清理 App 会话 %s" % sid[:12])
+                return True
+        except Exception:
+            continue
+    log("      ⚠️ App 会话清理未成功（不影响任务到账）")
+    return False
+
+
+def _campaign_app_flush_cleanup(log):
+    while _CAMPAIGN_APP_PENDING_CLEANUP:
+        _campaign_app_cleanup(_CAMPAIGN_APP_PENDING_CLEANUP.pop(0), log)
+
+
 def _campaign_app_chat(s, uid, nick, log, prompt=None):
     """app 任务：建会话 + 一次 ACP bootstrap 真跑完一轮对话（App 走的同一条路）。
 
@@ -5229,6 +5270,12 @@ def _campaign_app_chat(s, uid, nick, log, prompt=None):
         if not box:
             log("      ✗ 建会话失败：boxUrl 不是受信任的 HTTPS 官方域名")
             return False
+        # 记下会话元信息，等判据轮询完再清理（见 _campaign_app_cleanup）。
+        # 用 globals().setdefault 兜底：单测按源码装载该函数时，模块级列表不在命名空间里。
+        globals().setdefault("_CAMPAIGN_APP_PENDING_CLEANUP", []).append({
+            "id": sess.get("id") or sess.get("conversationId") or sess.get("sessionId") or "",
+            "token": box_tok, "uid": uid,
+        })
         info = {"ideType": "WorkBuddy_APP", "ideName": "app_cloud", "ideVersion": "2.8.0",
                 "extName": "WorkBuddy_APP", "extVersion": "2.8.0",
                 "machineId": _campaign_app_machine(uid), "userId": uid, "userNickname": nick}
@@ -5403,6 +5450,12 @@ def t_campaigns(s, uid, nick, log):
                 cur = _campaign_poll(s, uid, camp, code, target,
                                      tries=max(2, wait // poll),
                                      gap=poll, log=log)
+                # 判据已落库，此时清理 App 会话不会影响进度。
+                # 用 os.getenv 而非 _env_enabled：t_campaigns 会被单测按源码装载，
+                # 模块级 helper 不在那个命名空间里。
+                if (os.getenv("WORKBUDDY_CAMPAIGN_APP_CLEANUP", "1").strip().lower()
+                        not in ("0", "false", "no", "off")):
+                    _campaign_app_flush_cleanup(log)
             else:
                 # 最多补发「还差几次」，不做额外重发：判据延迟时宁可交给下一轮，
                 # 也不对官方活动多发事件。
