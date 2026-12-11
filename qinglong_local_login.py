@@ -8,16 +8,21 @@
   青龙面板里跑交互式脚本不现实。本工具把它拆成两次「无交互」调用：
 
   第 1 步 发验证码：  task qinglong_local_login.py -- send 手机号
-  第 2 步 换取令牌：  task qinglong_local_login.py -- login 手机号 验证码   （验证码 300 秒内有效）
+  第 2 步 换取令牌：  task qinglong_local_login.py -- login 手机号 [验证码]
+     · 验证码推荐从环境变量 WORKBUDDY_SMS_CODE、文件 WORKBUDDY_SMS_CODE_FILE
+       或 stdin 读取，避免作为命令行参数进入 shell history / 进程列表；
+     · 为向后兼容，仍支持第三个命令行参数（不推荐）。
 
   第 2 步成功后：
-    · 凭据写入本目录 wb_credential.txt（不进日志，日志只打掩码）
-    · 若面板配了 QL_CLIENT_ID / QL_CLIENT_SECRET，则自动写回环境变量
-      WORKBUDDY_REFRESH_TOKEN（并顺手删除本地文件）
+     · 凭据写入 wb_credential.txt（优先 WORKBUDDY_STATE_DIR，否则脚本同级目录）
+     · 文件创建时即 0600，日志只打掩码、不打印绝对路径
+     · 若面板配了 QL_CLIENT_ID / QL_CLIENT_SECRET，则自动写回环境变量
+       WORKBUDDY_REFRESH_TOKEN（并顺手删除本地文件；删除失败会显式报错）
 
   多账号：同一手机号覆盖、不同手机号保留（WorkBuddy 支持多设备/多号同时在线）。
+  面板同名变量/禁用变量：全部处理并如实提示，不谎报成功。
 
-安全：验证码、AT、RT 一律不打印到日志。
+安全：验证码、AT、RT 一律不打印到日志；网络请求恢复 TLS 证书校验、不信任代理。
 """
 import base64
 import json
@@ -27,12 +32,6 @@ import time
 
 import requests
 
-try:
-    from urllib3.exceptions import InsecureRequestWarning
-    requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
-except Exception:
-    pass
-
 BASE = "https://www.workbuddy.cn"
 SEND_SMS_URL = BASE + "/v2/plugin/login/send-sms"
 LOGIN_URL = BASE + "/v2/plugin/login/token"
@@ -40,14 +39,28 @@ REFRESH_URL = "https://copilot.tencent.com/v2/plugin/auth/token/refresh"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/138.0.7204.251 Safari/537.36")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CRED_FILE = os.path.join(HERE, "wb_credential.txt")
-
 ALLOWED_ISS = {
     "https://www.codebuddy.cn/auth/realms/copilot",
     "https://www.workbuddy.cn/auth/realms/copilot",
     "https://copilot.tencent.com/auth/realms/copilot",
 }
+
+PANEL_ENV_NAME = "WORKBUDDY_REFRESH_TOKEN"
+
+
+def _state_dir():
+    """凭据文件目录：优先 WORKBUDDY_STATE_DIR（与主脚本一致），否则脚本同级目录。"""
+    custom = os.environ.get("WORKBUDDY_STATE_DIR", "").strip()
+    if custom:
+        try:
+            os.makedirs(custom, exist_ok=True)
+        except Exception:
+            pass
+        return custom
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CRED_FILE = os.path.join(_state_dir(), "wb_credential.txt")
 
 
 def log(msg):
@@ -61,10 +74,28 @@ def headers():
 
 
 def mask(v, head=6, tail=4):
+    """固定掩码。tail<=0 时只保留开头 head 个字符，其余全部打码。
+
+    原实现的 v[-0:] 等价于 v[0:]（会返回完整字符串），导致 tail=0 时等于没打码。
+    """
     v = str(v or "")
+    if not v:
+        return ""
+    if tail <= 0:
+        return v[:head] + ("…" if len(v) > head else "")
     if len(v) <= head + tail:
-        return v[:2] + "…"
+        return v[:2] + "…" if len(v) > 2 else v
     return v[:head] + "…" + v[-tail:]
+
+
+def mask_phone(p):
+    """手机号脱敏：保留前 3 后 2，中间打码（如 13800138000 → 138******00）。"""
+    p = str(p or "").strip()
+    if not p:
+        return ""
+    if len(p) <= 5:
+        return p[:1] + "*" * (len(p) - 1) if len(p) > 1 else "*"
+    return p[:3] + "*" * (len(p) - 5) + p[-2:]
 
 
 def jwt_claims(tok):
@@ -76,25 +107,37 @@ def jwt_claims(tok):
         return {}
 
 
+def _parse_env_value(raw):
+    """解析面板变量值：支持换行与 @ 分隔（与主脚本 _parse_env_tokens 对齐）。"""
+    if not raw:
+        return []
+    items = []
+    for line in str(raw).replace("@", "\n").splitlines():
+        line = line.strip()
+        if line:
+            items.append(line)
+    return items
+
+
 # ───────────────────────── 第 1 步：发验证码
 
 def cmd_send(phone):
-    log("向 %s%s 发送短信验证码 ..." % (phone[:3], "*" * (len(phone) - 5) + phone[-2:]))
+    log("向 %s 发送短信验证码 ..." % mask_phone(phone))
     try:
         r = requests.post(SEND_SMS_URL, headers=headers(), json={"phone": phone},
-                          timeout=25, verify=False)
+                          timeout=25)
     except Exception as e:
         log("❌ 请求异常：%s" % str(e)[:120])
         return 1
     try:
         d = r.json()
     except ValueError:
-        log("❌ 响应非 JSON（HTTP %s）：%s" % (r.status_code, r.text[:150]))
+        log("❌ 响应非 JSON（HTTP %s）" % r.status_code)
         return 1
     if d.get("code") == 0:
         exp = (d.get("data") or {}).get("expires_in", 300)
         log("✅ 验证码已发送，%d 秒内有效" % int(exp))
-        log("👉 下一步：task qinglong_local_login.py -- login %s <收到的验证码>" % phone)
+        log("👉 下一步：task qinglong_local_login.py -- login %s" % mask_phone(phone))
         return 0
     msg = str(d.get("msg") or d.get("message") or "未知错误")
     log("❌ 发送失败：%s" % mask(msg, 40, 0))
@@ -114,7 +157,7 @@ def cmd_login(phone, code):
         r = requests.post(LOGIN_URL, headers=headers(),
                           json={"login_method": "phone", "phone": phone,
                                 "sms_code": code},
-                          timeout=30, verify=False)
+                          timeout=30)
         d = r.json()
     except Exception as e:
         log("❌ 登录请求异常：%s" % str(e)[:150])
@@ -136,17 +179,20 @@ def cmd_login(phone, code):
             problems.append("%s 不是三段式 JWT" % name)
             continue
         c = jwt_claims(tok)
-        if c.get("typ") and c.get("typ") != typ:
+        if not c:
+            problems.append("%s 无法解析 JWT payload" % name)
+            continue
+        # 字段缺失同样视为异常，不再「字段存在才校验」
+        if c.get("typ") != typ:
             problems.append("%s typ=%s（应为 %s）" % (name, c.get("typ"), typ))
-        if c.get("iss") and c.get("iss") not in ALLOWED_ISS:
-            problems.append("%s 签发域异常：%s" % (name, c.get("iss")[:60]))
+        if c.get("iss") not in ALLOWED_ISS:
+            problems.append("%s 签发域异常：%s" % (name, str(c.get("iss"))[:60]))
     if problems or not at or not rt:
-        log("❌ 凭据校验未通过：%s" % "；".join(problems) or "缺少 AT/RT")
+        log("❌ 凭据校验未通过：%s" % ("；".join(problems) or "缺少 AT/RT"))
         return 1
 
-    line = "%s:%s:%s" % (phone, at, rt)
-
     # 1) 先用 RT 真刷一次，确认青龙这份凭据当场可用（并拿到最新 RT 链）
+    #    刷新失败时 new_rt 保留原始 rt，绝不覆盖旧凭据。
     new_rt = rt
     try:
         uid = str(jwt_claims(at).get("sub") or "")
@@ -154,7 +200,7 @@ def cmd_login(phone, code):
              "Content-Type": "application/json", "Authorization": "Bearer " + at}
         if uid:
             h["X-User-Id"] = uid
-        rr = requests.post(REFRESH_URL, headers=h, json={}, timeout=25, verify=False)
+        rr = requests.post(REFRESH_URL, headers=h, json={}, timeout=25)
         rd = rr.json()
         inner = rd.get("data") or {}
         if rd.get("code") == 0 and inner.get("accessToken"):
@@ -165,24 +211,26 @@ def cmd_login(phone, code):
     except Exception as e:
         log("⚠️ 刷新校验异常（不影响保存）：%s" % str(e)[:100])
 
-    # 2) 落盘（不进日志）
+    # 2) 落盘：创建时即 0600（先定权限再写内容），不进日志
     final = "%s:%s:%s" % (phone, at, new_rt)
-    with open(CRED_FILE, "w", encoding="utf-8") as f:
-        f.write(final + "\n")
     try:
-        os.chmod(CRED_FILE, 0o600)
-    except OSError:
-        pass
+        fd = os.open(CRED_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    except OSError as e:
+        log("❌ 创建凭据文件失败：%s" % str(e)[:100])
+        return 1
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(final + "\n")
     c = jwt_claims(at)
-    log("✅ 登录成功  phone=%s  uid=%s" % (phone[:3] + "****" + phone[-4:],
-                                        mask(c.get("sub"), 6, 4)))
+    log("✅ 登录成功  phone=%s  uid=%s" % (mask_phone(phone),
+                                        mask(str(c.get("sub")), 6, 4)))
     log("   AT %s(len %d)  RT %s(len %d)" % (mask(at), len(at), mask(rt), len(rt)))
-    log("   凭据已存到 %s" % CRED_FILE)
+    log("   凭据已保存（仅本用户可读）")
 
     # 3) 可选：自动写回面板环境变量
     if not try_update_panel_env(final):
         log("   ℹ️ 未自动写入面板变量（没配 QL_CLIENT_ID/QL_CLIENT_SECRET 或面板不可达）")
-        log("      把 %s 这一行贴进青龙环境变量 WORKBUDDY_REFRESH_TOKEN 即可" % os.path.basename(CRED_FILE))
+        log("      把 %s 这一行贴进青龙环境变量 %s 即可"
+            % (os.path.basename(CRED_FILE), PANEL_ENV_NAME))
     return 0
 
 
@@ -192,47 +240,116 @@ def try_update_panel_env(value):
     csec = os.environ.get("QL_CLIENT_SECRET", "").strip()
     if not (cid and csec):
         return False
-    ports = [os.environ.get("QL_PORT", "").strip(), "5700", "15700"]
-    for p in [x for x in ports if x]:
+
+    # 端口校验：仅接受 1–65535 的合法数字，非法值忽略并提示
+    ports = []
+    ql_port = os.environ.get("QL_PORT", "").strip()
+    if ql_port:
+        if ql_port.isdigit() and 1 <= int(ql_port) <= 65535:
+            ports.append(ql_port)
+        else:
+            log("⚠️ QL_PORT 非法（%s），已忽略" % mask(ql_port, 4, 0))
+    for dft in ("5700", "15700"):
+        if dft not in ports:
+            ports.append(dft)
+
+    for p in ports:
         base = "http://127.0.0.1:%s" % p
         try:
+            # 本机请求不信任系统代理，避免把 client_secret 带到代理
             r = requests.get(base + "/open/auth/token",
                              params={"client_id": cid, "client_secret": csec},
-                             timeout=8).json()
+                             timeout=8, trust_env=False).json()
             if r.get("code") != 200:
                 continue
             s = requests.Session()
+            s.trust_env = False
             s.headers.update({"Authorization": "Bearer " + r["data"]["token"],
                               "Content-Type": "application/json"})
             envs = s.get(base + "/open/envs", timeout=8).json().get("data", [])
-            hit = next((e for e in envs if e.get("name") == "WORKBUDDY_REFRESH_TOKEN"), None)
-            # 多账号：同号覆盖，异号保留（WorkBuddy 支持多设备/多号同时在线）
-            new_phone = value.split(":", 1)[0]
-            lines = [x.strip() for x in str((hit or {}).get("value") or "").splitlines() if x.strip()]
-            merged = [x for x in lines if x.split(":", 1)[0] != new_phone]
-            merged.append(value)
-            final_value = "\n".join(merged)
-            log("   变量内账号数：%d（本次登录 %s，其余保留）"
-                % (len(merged), new_phone[:3] + "****" + new_phone[-4:]))
-            if hit:
-                resp = s.put(base + "/open/envs", json={
-                    "id": hit["id"], "name": "WORKBUDDY_REFRESH_TOKEN",
-                    "value": final_value, "remarks": "青龙端 qinglong_local_login 自动写入"})
-            else:
-                resp = s.post(base + "/open/envs", json=[{
-                    "name": "WORKBUDDY_REFRESH_TOKEN", "value": value,
-                    "remarks": "青龙端 qinglong_local_login 自动写入"}])
-            if resp.json().get("code") == 200:
-                log("   ✅ 已自动写入面板环境变量 WORKBUDDY_REFRESH_TOKEN（端口 %s）" % p)
-                try:
-                    os.remove(CRED_FILE)
-                    log("   🧹 已删除本地凭据临时文件")
-                except OSError:
-                    pass
+            if _merge_panel_env(s, base, envs, value, p):
                 return True
         except Exception:
             continue
     return False
+
+
+def _merge_panel_env(s, base, envs, value, port):
+    """合并全部同名变量：支持换行/@ 分隔、删同号旧条目、检查 status 并如实报告。
+
+    返回 True 表示面板写入成功且本地凭据文件已清理。
+    """
+    hits = [e for e in envs if e.get("name") == PANEL_ENV_NAME]
+    if not hits:
+        resp = s.post(base + "/open/envs", json=[{
+            "name": PANEL_ENV_NAME, "value": value,
+            "remarks": "青龙端 qinglong_local_login 自动写入"}], timeout=8)
+        if resp.json().get("code") == 200:
+            log("   ✅ 已新建面板环境变量 %s（端口 %s）" % (PANEL_ENV_NAME, port))
+            _cleanup_cred_file()
+            return True
+        return False
+
+    new_phone = value.split(":", 1)[0]
+    active = [e for e in hits if int(e.get("status") or 0) == 0]
+    disabled = [e for e in hits if int(e.get("status") or 0) != 0]
+
+    if not active:
+        log("   ⚠️ 所有同名变量均被禁用，未写入（%d 条禁用）" % len(disabled))
+        return False
+
+    ok = 0
+    for i, e in enumerate(active):
+        lines = _parse_env_value(e.get("value"))
+        # 先拆列表 → 删除同号旧条目 → 只在第一条追加新值（避免重复、不丢其他账号）
+        merged = [x for x in lines if x.split(":", 1)[0] != new_phone]
+        if i == 0:
+            merged.append(value)
+        final_value = "\n".join(merged)
+        resp = s.put(base + "/open/envs", json={
+            "id": e["id"], "name": PANEL_ENV_NAME, "value": final_value,
+            "remarks": e.get("remarks") or "青龙端 qinglong_local_login 自动写入"}, timeout=8)
+        if resp.json().get("code") == 200:
+            ok += 1
+
+    if ok:
+        log("   ✅ 已更新 %d 条面板环境变量 %s（端口 %s）" % (ok, PANEL_ENV_NAME, port))
+        if disabled:
+            log("   ⚠️ 另有 %d 条同名变量处于禁用状态，未处理" % len(disabled))
+        _cleanup_cred_file()
+        return True
+    log("   ⚠️ 面板环境变量更新失败（%d 条未成功）" % len(active))
+    return False
+
+
+def _cleanup_cred_file():
+    """删除本地凭据临时文件；失败显式报错，不静默。"""
+    try:
+        os.remove(CRED_FILE)
+        log("   🧹 已删除本地凭据临时文件")
+    except OSError as e:
+        log("   ⚠️ 删除本地凭据文件失败（%s）：请手动删除 %s"
+            % (str(e)[:80], os.path.basename(CRED_FILE)))
+
+
+def _read_sms_code():
+    """从受保护文件/环境变量/stdin 读取验证码，避免进入 shell history。"""
+    code = os.environ.get("WORKBUDDY_SMS_CODE", "").strip()
+    if code:
+        return code
+    fpath = os.environ.get("WORKBUDDY_SMS_CODE_FILE", "").strip()
+    if fpath and os.path.exists(fpath):
+        try:
+            code = open(fpath, encoding="utf-8").read().strip()
+            if code:
+                return code
+        except OSError:
+            pass
+    if not sys.stdin.isatty():
+        code = sys.stdin.read().strip()
+        if code:
+            return code
+    return ""
 
 
 def main():
@@ -248,9 +365,17 @@ def main():
     mode = argv[0]
     if mode == "send" and len(argv) >= 2:
         return cmd_send(argv[1].strip())
-    if mode == "login" and len(argv) >= 3:
-        return cmd_login(argv[1].strip(), argv[2].strip())
-    log("❌ 参数不正确。用法：send 手机号  |  login 手机号 验证码")
+    if mode == "login" and len(argv) >= 2:
+        phone = argv[1].strip()
+        code = argv[2].strip() if len(argv) >= 3 else ""
+        if not code:
+            code = _read_sms_code()
+        if not code:
+            log("❌ 未提供验证码。")
+            log("   推荐：环境变量 WORKBUDDY_SMS_CODE，或文件 WORKBUDDY_SMS_CODE_FILE，或从 stdin 读入")
+            return 2
+        return cmd_login(phone, code)
+    log("❌ 参数不正确。用法：send 手机号  |  login 手机号 [验证码]")
     return 2
 
 

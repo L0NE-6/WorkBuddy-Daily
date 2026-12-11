@@ -54,6 +54,11 @@ def load_functions(*names, **globals_):
                          errno=errno, _TOKEN_STORE_THREAD_LOCK=threading.Lock(), uuid=uuid)
     if "_rebuild_token_file" in names and "_jwt_claims" not in names:
         names = ("_jwt_claims", *names)
+    if "auto_refresh" in names:
+        if "_token_issued_at" not in names:
+            names = (*names, "_token_issued_at")
+        if "_jwt_claims" not in names:
+            names = (*names, "_jwt_claims")
     body = [FUNCTIONS[name] for name in names]
     module = ast.Module(body=body, type_ignores=[])
     exec(compile(module, str(SOURCE_PATH), "exec"), namespace)
