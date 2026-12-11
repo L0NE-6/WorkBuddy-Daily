@@ -7,11 +7,11 @@
   官方 workbuddy_login.py 是交互式的（要你在终端敲手机号、敲验证码），
   青龙面板里跑交互式脚本不现实。本工具把它拆成两次「无交互」调用：
 
-  第 1 步 发验证码：  task qinglong_local_login.py -- send 手机号
-  第 2 步 换取令牌：  task qinglong_local_login.py -- login 手机号 [验证码]
-     · 验证码推荐从环境变量 WORKBUDDY_SMS_CODE、文件 WORKBUDDY_SMS_CODE_FILE
-       或 stdin 读取，避免作为命令行参数进入 shell history / 进程列表；
-     · 为向后兼容，仍支持第三个命令行参数（不推荐）。
+  第 1 步 发验证码：  task qinglong_local_login.py -- send
+  第 2 步 换取令牌：  task qinglong_local_login.py -- login
+     · 手机号：从环境变量 WORKBUDDY_PHONE 读取（命令行传参仅作向后兼容，不推荐明文）
+     · 验证码：从环境变量 WORKBUDDY_SMS_CODE、文件 WORKBUDDY_SMS_CODE_FILE
+       或 stdin 读取，避免作为命令行参数进入 shell history / 进程列表。
 
   第 2 步成功后：
      · 凭据写入 wb_credential.txt（优先 WORKBUDDY_STATE_DIR，否则脚本同级目录）
@@ -352,6 +352,11 @@ def _read_sms_code():
     return ""
 
 
+def _read_phone():
+    """从环境变量 WORKBUDDY_PHONE 读取手机号，避免明文出现在命令行/进程参数里。"""
+    return os.environ.get("WORKBUDDY_PHONE", "").strip()
+
+
 def main():
     argv = sys.argv[1:]
     if argv and argv[0] == "--":
@@ -363,19 +368,24 @@ def main():
         log("selftest: 依赖与端点就绪，UA=%s..." % UA[:30])
         return 0
     mode = argv[0]
-    if mode == "send" and len(argv) >= 2:
-        return cmd_send(argv[1].strip())
-    if mode == "login" and len(argv) >= 2:
-        phone = argv[1].strip()
+    if mode == "send":
+        phone = argv[1].strip() if len(argv) >= 2 else _read_phone()
+        if not phone:
+            log("❌ 未提供手机号。用法：send [手机号]，或设置环境变量 WORKBUDDY_PHONE")
+            return 2
+        return cmd_send(phone)
+    if mode == "login":
+        phone = argv[1].strip() if len(argv) >= 2 else _read_phone()
         code = argv[2].strip() if len(argv) >= 3 else ""
         if not code:
             code = _read_sms_code()
-        if not code:
-            log("❌ 未提供验证码。")
-            log("   推荐：环境变量 WORKBUDDY_SMS_CODE，或文件 WORKBUDDY_SMS_CODE_FILE，或从 stdin 读入")
+        if not phone or not code:
+            log("❌ 未提供手机号或验证码。")
+            log("   手机号：环境变量 WORKBUDDY_PHONE（或命令行第一个参数）")
+            log("   验证码：环境变量 WORKBUDDY_SMS_CODE、文件 WORKBUDDY_SMS_CODE_FILE，或 stdin")
             return 2
         return cmd_login(phone, code)
-    log("❌ 参数不正确。用法：send 手机号  |  login 手机号 [验证码]")
+    log("❌ 参数不正确。用法：send [手机号]  |  login [手机号] [验证码]")
     return 2
 
 

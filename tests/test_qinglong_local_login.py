@@ -163,6 +163,16 @@ class CmdLoginTests(unittest.TestCase):
         self.assertEqual(1, code)
 
 
+class PhoneInputTests(unittest.TestCase):
+    def test_read_phone_from_env(self):
+        with mock.patch.dict(os.environ, {"WORKBUDDY_PHONE": "13800138000"}):
+            self.assertEqual("13800138000", QL._read_phone())
+
+    def test_read_phone_empty_when_not_set(self):
+        with mock.patch.dict(os.environ, {"WORKBUDDY_PHONE": ""}):
+            self.assertEqual("", QL._read_phone())
+
+
 class TokenPoolOverwriteTests(unittest.TestCase):
     def test_auto_refresh_overwrites_stale_rt_for_same_identity(self):
         def tok(sub, typ, iat):
