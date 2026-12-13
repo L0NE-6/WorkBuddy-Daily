@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布（青龙本地登录修复）
+
+- 修复青龙本地登录自动写回：本机 OpenAPI 请求改用 `Session(trust_env=False)`，不再把非法 `trust_env` 参数传给 `requests.get()`。
+- 支持青龙同名变量使用 `&` 拼接的最终环境值，主脚本与登录工具都能正确拆分多账号。
+- 刷新失败或刷新后的 AT/RT 校验失败时不再落盘、不覆盖已有面板变量；成功时使用刷新返回的新 AT/RT。
+- 已有凭据文件会主动收紧到 `0600`，部分同名变量写回失败或清理失败不再静默报告成功。
+- README 改为从 `WORKBUDDY_PHONE`、`WORKBUDDY_SMS_CODE_FILE` / stdin 输入，不再引导把验证码写入命令行。
+- 新增 255 项离线回归覆盖。
+
 ## v59（2026-11-26）
 
 - 修复 Issue #66：国际版 workflow 现在显式传递 `PLUSPLUS_TOKEN`，同时保留 `PUSHPLUS_TOKEN` 兼容路径。

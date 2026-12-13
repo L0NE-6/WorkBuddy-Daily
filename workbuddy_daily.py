@@ -663,7 +663,7 @@ def _token_issued_at(tok):
 
 
 def _parse_env_tokens(raw):
-    """解析环境变量：支持换行或 @ 分隔；每项返回 (手机号, AT, RT)。
+    """解析环境变量：支持换行、@ 或青龙同名变量拼接的 &；每项返回 (手机号, AT, RT)。
 
     合法形态（引号/首尾空格会被清理）：
       手机号:AT:RT      ← 推荐（AT 可留空 → 手机号::RT）
@@ -674,7 +674,7 @@ def _parse_env_tokens(raw):
     items = []
     if not raw:
         return items
-    for line in raw.replace("@", "\n").splitlines():
+    for line in raw.replace("@", "\n").replace("&", "\n").splitlines():
         line = line.strip().strip('"').strip("'").strip()
         if not line:
             continue
@@ -969,6 +969,10 @@ def auto_refresh():
                 changed = True
             if changed:
                 _save_refresh_store(store)
+                try:
+                    _rebuild_token_file(store)
+                except Exception as exc:
+                    print("⚠️ 令牌池已更新，但 AT 文件重建失败: %s" % str(exc)[:80])
                 if added:
                     print("📝 从 WORKBUDDY_REFRESH_TOKEN 新增 %d 个账号的刷新令牌" % added)
         if not os.path.exists(REFRESH_STORE):

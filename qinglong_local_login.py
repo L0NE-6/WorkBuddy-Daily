@@ -22,7 +22,8 @@
   多账号：同一手机号覆盖、不同手机号保留（WorkBuddy 支持多设备/多号同时在线）。
   面板同名变量/禁用变量：全部处理并如实提示，不谎报成功。
 
-安全：验证码、AT、RT 一律不打印到日志；网络请求恢复 TLS 证书校验、不信任代理。
+安全：验证码、AT、RT 一律不打印到日志；外部请求使用 TLS 证书校验，
+本机青龙 OpenAPI 请求显式不继承代理环境。
 """
 import base64
 import json
@@ -108,15 +109,36 @@ def jwt_claims(tok):
 
 
 def _parse_env_value(raw):
-    """解析面板变量值：支持换行与 @ 分隔（与主脚本 _parse_env_tokens 对齐）。"""
+    """解析面板变量值：支持换行、@ 与青龙同名变量拼接的 & 分隔。"""
     if not raw:
         return []
     items = []
-    for line in str(raw).replace("@", "\n").splitlines():
+    for line in str(raw).replace("@", "\n").replace("&", "\n").splitlines():
         line = line.strip()
         if line:
             items.append(line)
     return items
+
+
+def _validate_tokens(at, rt):
+    problems = []
+    for name, tok, typ in (("AT", at, "Bearer"), ("RT", rt, "Offline")):
+        if not (tok.startswith("eyJ") and tok.count(".") == 2):
+            problems.append("%s 不是三段式 JWT" % name)
+            continue
+        c = jwt_claims(tok)
+        if not c:
+            problems.append("%s 无法解析 JWT payload" % name)
+            continue
+        if c.get("typ") != typ:
+            problems.append("%s typ=%s（应为 %s）" % (name, c.get("typ"), typ))
+        if c.get("iss") not in ALLOWED_ISS:
+            problems.append("%s 签发域异常：%s" % (name, str(c.get("iss"))[:60]))
+    if not at:
+        problems.append("缺少 AT")
+    if not rt:
+        problems.append("缺少 RT")
+    return problems
 
 
 # ───────────────────────── 第 1 步：发验证码
@@ -173,26 +195,14 @@ def cmd_login(phone, code):
     at = str(data.get("accessToken") or data.get("access_token") or "")
     rt = str(data.get("refreshToken") or data.get("refresh_token") or "")
 
-    problems = []
-    for name, tok, typ in (("AT", at, "Bearer"), ("RT", rt, "Offline")):
-        if not (tok.startswith("eyJ") and tok.count(".") == 2):
-            problems.append("%s 不是三段式 JWT" % name)
-            continue
-        c = jwt_claims(tok)
-        if not c:
-            problems.append("%s 无法解析 JWT payload" % name)
-            continue
-        # 字段缺失同样视为异常，不再「字段存在才校验」
-        if c.get("typ") != typ:
-            problems.append("%s typ=%s（应为 %s）" % (name, c.get("typ"), typ))
-        if c.get("iss") not in ALLOWED_ISS:
-            problems.append("%s 签发域异常：%s" % (name, str(c.get("iss"))[:60]))
-    if problems or not at or not rt:
+    problems = _validate_tokens(at, rt)
+    if problems:
         log("❌ 凭据校验未通过：%s" % ("；".join(problems) or "缺少 AT/RT"))
         return 1
 
     # 1) 先用 RT 真刷一次，确认青龙这份凭据当场可用（并拿到最新 RT 链）
-    #    刷新失败时 new_rt 保留原始 rt，绝不覆盖旧凭据。
+    #    刷新失败时不落盘、不覆盖旧凭据。
+    new_at = at
     new_rt = rt
     try:
         uid = str(jwt_claims(at).get("sub") or "")
@@ -204,26 +214,40 @@ def cmd_login(phone, code):
         rd = rr.json()
         inner = rd.get("data") or {}
         if rd.get("code") == 0 and inner.get("accessToken"):
+            new_at = str(inner.get("accessToken") or "")
             new_rt = str(inner.get("refreshToken") or rt)
+            problems = _validate_tokens(new_at, new_rt)
+            if problems:
+                log("❌ 刷新后的凭据校验未通过：%s" % "；".join(problems))
+                return 1
             log("✅ 刷新令牌可用（已验证，新有效期约 90 天）")
         else:
-            log("⚠️ 刷新接口未通过（code=%s），仍先保存凭据" % rd.get("code"))
+            log("❌ 刷新接口未通过（code=%s），未保存凭据" % rd.get("code"))
+            return 1
     except Exception as e:
-        log("⚠️ 刷新校验异常（不影响保存）：%s" % str(e)[:100])
+        log("❌ 刷新校验异常，未保存凭据：%s" % str(e)[:100])
+        return 1
 
     # 2) 落盘：创建时即 0600（先定权限再写内容），不进日志
-    final = "%s:%s:%s" % (phone, at, new_rt)
+    final = "%s:%s:%s" % (phone, new_at, new_rt)
     try:
         fd = os.open(CRED_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     except OSError as e:
-        log("❌ 创建凭据文件失败：%s" % str(e)[:100])
+        log("❌ 创建凭据文件失败：%s" % (getattr(e, "strerror", "") or type(e).__name__))
         return 1
+    if hasattr(os, "fchmod"):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as e:
+            os.close(fd)
+            log("❌ 设置凭据文件权限失败：%s" % (getattr(e, "strerror", "") or type(e).__name__))
+            return 1
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(final + "\n")
-    c = jwt_claims(at)
+    c = jwt_claims(new_at)
     log("✅ 登录成功  phone=%s  uid=%s" % (mask_phone(phone),
                                         mask(str(c.get("sub")), 6, 4)))
-    log("   AT %s(len %d)  RT %s(len %d)" % (mask(at), len(at), mask(rt), len(rt)))
+    log("   AT %s(len %d)  RT %s(len %d)" % (mask(new_at), len(new_at), mask(new_rt), len(new_rt)))
     log("   凭据已保存（仅本用户可读）")
 
     # 3) 可选：自动写回面板环境变量
@@ -257,13 +281,13 @@ def try_update_panel_env(value):
         base = "http://127.0.0.1:%s" % p
         try:
             # 本机请求不信任系统代理，避免把 client_secret 带到代理
-            r = requests.get(base + "/open/auth/token",
-                             params={"client_id": cid, "client_secret": csec},
-                             timeout=8, trust_env=False).json()
-            if r.get("code") != 200:
-                continue
             s = requests.Session()
             s.trust_env = False
+            r = s.get(base + "/open/auth/token",
+                      params={"client_id": cid, "client_secret": csec},
+                      timeout=8).json()
+            if r.get("code") != 200:
+                continue
             s.headers.update({"Authorization": "Bearer " + r["data"]["token"],
                               "Content-Type": "application/json"})
             envs = s.get(base + "/open/envs", timeout=8).json().get("data", [])
@@ -286,8 +310,7 @@ def _merge_panel_env(s, base, envs, value, port):
             "remarks": "青龙端 qinglong_local_login 自动写入"}], timeout=8)
         if resp.json().get("code") == 200:
             log("   ✅ 已新建面板环境变量 %s（端口 %s）" % (PANEL_ENV_NAME, port))
-            _cleanup_cred_file()
-            return True
+            return _cleanup_cred_file()
         return False
 
     new_phone = value.split(":", 1)[0]
@@ -312,13 +335,13 @@ def _merge_panel_env(s, base, envs, value, port):
         if resp.json().get("code") == 200:
             ok += 1
 
-    if ok:
+    if ok == len(active):
         log("   ✅ 已更新 %d 条面板环境变量 %s（端口 %s）" % (ok, PANEL_ENV_NAME, port))
         if disabled:
             log("   ⚠️ 另有 %d 条同名变量处于禁用状态，未处理" % len(disabled))
-        _cleanup_cred_file()
-        return True
-    log("   ⚠️ 面板环境变量更新失败（%d 条未成功）" % len(active))
+        return _cleanup_cred_file()
+    log("   ⚠️ 面板环境变量部分更新失败（成功 %d/%d），保留本地凭据文件"
+        % (ok, len(active)))
     return False
 
 
@@ -327,9 +350,12 @@ def _cleanup_cred_file():
     try:
         os.remove(CRED_FILE)
         log("   🧹 已删除本地凭据临时文件")
+        return True
     except OSError as e:
         log("   ⚠️ 删除本地凭据文件失败（%s）：请手动删除 %s"
-            % (str(e)[:80], os.path.basename(CRED_FILE)))
+            % (getattr(e, "strerror", "") or type(e).__name__,
+               os.path.basename(CRED_FILE)))
+        return False
 
 
 def _read_sms_code():
