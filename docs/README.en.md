@@ -75,6 +75,10 @@ By default, the script only reads and verifies these five tasks. `wechat_linked`
 | `WORKBUDDY_INTL_TOKENS` | International account credentials |
 | `WORKBUDDY_TASKS` | Optional task allowlist |
 | `WORKBUDDY_SKIP_TASKS` | Optional task denylist |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | Skip the synthetic event and run one real chat with the free model to light up the activity map |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | Skip the Starbucks "unlock App" task (it runs a real chat that leaves `Simple greeting test` sessions) |
+| `WORKBUDDY_CAMPAIGN_APP_CLEANUP` | Delete the App session after the task is confirmed (default on) |
+| `qinglong_local_login.py` | Qinglong server-side SMS login: `send` / `login`, writes back `WORKBUDDY_REFRESH_TOKEN` |
 | `WORKBUDDY_STATE_DIR` | Persistent state directory for rotated tokens |
 | `PUSHPLUS_TOKEN` / `PLUSPLUS_TOKEN`, `BARK_URL`, `WXPUSHER_APP_TOKEN`, `WECOM_WEBHOOK`, `DINGTALK_WEBHOOK` | Optional notification channels |
 

@@ -1,5 +1,13 @@
 # 更新日志
 
+## v62（2026-12-15）
+
+- `workbuddy_daily.py` 脚本版本号 v3.55 → **v3.56**（之前几版只改了 Release 号，脚本内版本号一直没动）；
+- 五份翻译文档（en / ja / ko / pt-BR / zh-Hant）补上 v60 新增的环境变量：
+  `WORKBUDDY_ACTIVITY_FORCE_CHAT`、`WORKBUDDY_SKIP_CAMPAIGN_APP`、`WORKBUDDY_CAMPAIGN_APP_CLEANUP`，
+  以及 `qinglong_local_login.py` 青龙本地登录入口；
+- README 的「脚本版本」同步到 v3.56。
+
 ## v61（2026-12-15）
 
 - 修复 Issue #73：`.github/workflows/test.yml` 的 job 加 `if: github.repository == 'L0NE-6/WorkBuddy-Daily'`，

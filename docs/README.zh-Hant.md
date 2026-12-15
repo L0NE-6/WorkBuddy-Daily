@@ -75,6 +75,10 @@ python workbuddy_intl_daily.py
 | `WORKBUDDY_INTL_TOKENS` | 國際版帳號憑證 |
 | `WORKBUDDY_TASKS` | 可選任務白名單 |
 | `WORKBUDDY_SKIP_TASKS` | 可選任務黑名單 |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | 跳過合成事件，直接調免費模型跑一次真實對話點亮活躍地圖 |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | 跳過星巴克「解鎖 App」任務（會產生 `Simple greeting test` 會話） |
+| `WORKBUDDY_CAMPAIGN_APP_CLEANUP` | 任務確認後刪除 App 會話（預設開啟） |
+| `qinglong_local_login.py` | 青龍伺服器端簡訊登入（`send` / `login`），寫回 `WORKBUDDY_REFRESH_TOKEN` |
 | `WORKBUDDY_STATE_DIR` | 持久化 Token 輪換狀態的目錄 |
 | `PUSHPLUS_TOKEN` / `PLUSPLUS_TOKEN`、`BARK_URL`、`WXPUSHER_APP_TOKEN`、`WECOM_WEBHOOK`、`DINGTALK_WEBHOOK` | 可選推送渠道 |
 

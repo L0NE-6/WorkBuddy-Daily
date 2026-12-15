@@ -75,6 +75,10 @@ python workbuddy_intl_daily.py
 | `WORKBUDDY_INTL_TOKENS` | 国際版アカウント認証情報 |
 | `WORKBUDDY_TASKS` | 実行対象タスクの許可リスト |
 | `WORKBUDDY_SKIP_TASKS` | スキップするタスクの拒否リスト |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | 合成イベントを送らず、無料モデルで実際の会話を1回行ってアクティビティマップを点灯 |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | スターバックス「App 解放」タスクをスキップ（`Simple greeting test` セッションが残るため） |
+| `WORKBUDDY_CAMPAIGN_APP_CLEANUP` | タスク確定後に App セッションを削除（既定で有効） |
+| `qinglong_local_login.py` | 青龍サーバー上の SMS ログイン（`send` / `login`）、`WORKBUDDY_REFRESH_TOKEN` を書き戻す |
 | `WORKBUDDY_STATE_DIR` | ローテーション済み Token の永続保存先 |
 | `PUSHPLUS_TOKEN` / `PLUSPLUS_TOKEN`、`BARK_URL`、`WXPUSHER_APP_TOKEN`、`WECOM_WEBHOOK`、`DINGTALK_WEBHOOK` | 任意の通知チャネル |
 

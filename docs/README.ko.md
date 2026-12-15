@@ -75,6 +75,10 @@ python workbuddy_intl_daily.py
 | `WORKBUDDY_INTL_TOKENS` | 국제판 계정 자격 증명 |
 | `WORKBUDDY_TASKS` | 선택 실행 작업 허용 목록 |
 | `WORKBUDDY_SKIP_TASKS` | 건너뛸 작업 차단 목록 |
+| `WORKBUDDY_ACTIVITY_FORCE_CHAT` | 합성 이벤트를 건너뛰고 무료 모델로 실제 대화 1회 실행해 활동 지도 점등 |
+| `WORKBUDDY_SKIP_CAMPAIGN_APP` | 스타벅스 "App 잠금 해제" 작업 건너뛰기 (`Simple greeting test` 세션 생성 방지) |
+| `WORKBUDDY_CAMPAIGN_APP_CLEANUP` | 작업 확정 후 App 세션 삭제 (기본 켜짐) |
+| `qinglong_local_login.py` | 청룡 서버 SMS 로그인 (`send` / `login`), `WORKBUDDY_REFRESH_TOKEN` 회신 |
 | `WORKBUDDY_STATE_DIR` | 회전된 Token의 영구 저장 경로 |
 | `PUSHPLUS_TOKEN` / `PLUSPLUS_TOKEN`, `BARK_URL`, `WXPUSHER_APP_TOKEN`, `WECOM_WEBHOOK`, `DINGTALK_WEBHOOK` | 선택형 알림 채널 |
 
