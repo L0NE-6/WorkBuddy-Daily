@@ -930,5 +930,64 @@ class TaskSnapshotTests(unittest.TestCase):
         self.assertTrue(any("+30积分+5能量" in line for line in logs))
 
 
+class QuietSkipTests(unittest.TestCase):
+    """自动识别账号任务：未下发/已领奖/未到时间的整组任务静默跳过，只打汇总。"""
+
+    def _runner(self):
+        return load_functions(
+            "_api_code_ok", "_as_int", "_task_code_of", "_task_status_of",
+            "_task_is_done", "_task_is_ready", "_task_row_needs_action",
+            "_task_state_needs_action", "_merge_task_snapshot_row",
+            "_task_snapshot_row", "_task_snapshot_prog", "_is_growth_task_code",
+            "_task_snapshot_skip_reason", "_task_snapshot_group_skip_reason",
+            "_task_snapshot_needs_action", "_run_cloud_task",
+            "_skip_reason_is_quiet",
+            _QUIET_SKIP_PREFIXES=("该账号未下发此任务", "已完成/已领奖",
+                                  "已达标待领奖", "未到上线时间"),
+            _BUDDY_APP_DYNAMIC_CODES=set(),
+            BASE=BASE, MP_HEADER=MP_HEADER, TASK_NAME_CN={"missing": "缺失", "missing1": "缺失1", "done1": "完成", "locked1": "锁定"},
+            want=lambda *codes: True, REPORT_GAP=0,
+            time=types.SimpleNamespace(sleep=lambda seconds: None),
+        )
+
+    def test_quiet_skip_silences_missing_done_locked(self):
+        runner = self._runner()
+        snapshot = {
+            "have": {"done1"}, "done": {"done1"}, "ready": set(),
+            "locked": {"locked1": "2026-12-31"}, "actionable": set(),
+            "rows": {}, "complete": True, "errors": [],
+        }
+        logs = []
+        stats = {"quiet": 0, "reasons": []}
+        for code in ("missing1", "done1", "locked1"):
+            runner["_run_cloud_task"](code, [code], lambda: None, logs.append,
+                                      snapshot, quiet_stats=stats)
+        self.assertEqual([], logs)
+        self.assertEqual(3, stats["quiet"])
+
+    def test_quiet_skip_keeps_unexpected_reason_visible(self):
+        runner = self._runner()
+        snapshot = {
+            "have": set(), "done": set(), "ready": set(), "locked": {},
+            "actionable": set(), "rows": {}, "complete": False, "errors": [],
+        }
+        logs = []
+        stats = {"quiet": 0, "reasons": []}
+        runner["_run_cloud_task"]("x", ["x"], lambda: None, logs.append,
+                                  snapshot, quiet_stats=stats)
+        # complete=False 时无法判断未下发，reason 为空 → 仍会执行
+        self.assertEqual(0, stats["quiet"])
+
+    def test_without_quiet_stats_behaviour_unchanged(self):
+        runner = self._runner()
+        snapshot = {
+            "have": set(), "done": set(), "ready": set(), "locked": {},
+            "actionable": set(), "rows": {}, "complete": True, "errors": [],
+        }
+        logs = []
+        runner["_run_cloud_task"]("missing1", ["missing1"], lambda: None, logs.append, snapshot)
+        self.assertTrue(any("未下发" in line for line in logs))
+
+
 if __name__ == "__main__":
     unittest.main()

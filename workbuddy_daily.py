@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.59
+🌱 WorkBuddy Daily - 全能签到脚本 v3.60
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -1633,13 +1633,35 @@ def _task_snapshot_needs_action(snapshot, code, row=None, state=None):
     return _task_state_needs_action(*state)
 
 
-def _run_cloud_task(label, codes, fn, log, snapshot=None):
-    """执行一个云端子任务；快照确认无需动作时不发任何上游请求。"""
+_QUIET_SKIP_PREFIXES = ("该账号未下发此任务", "已完成/已领奖", "已达标待领奖", "未到上线时间")
+
+
+def _skip_reason_is_quiet(reason):
+    """整组任务都是「该账号没有 / 已领过 / 已达标 / 未到时间」→ 可静默跳过。
+
+    日志里只保留这个账号真正要做的事，避免十几行「未下发」刷屏。
+    """
+    parts = [p.strip() for p in str(reason or "").split("；") if p.strip()]
+    if not parts:
+        return False
+    return all(any(p.startswith(pre) for pre in _QUIET_SKIP_PREFIXES) for p in parts)
+
+
+def _run_cloud_task(label, codes, fn, log, snapshot=None, quiet_stats=None):
+    """执行一个云端子任务；快照确认无需动作时不发任何上游请求。
+
+    quiet_stats 传入 dict 时，整组「未下发/已领奖/未到时间」的任务静默跳过并计数，
+    由调用方在阶段末尾打一行汇总（自动识别账号任务，日志不再刷屏）。
+    """
     if not want(*codes):
         log("   ⏭️ %s: 按配置跳过" % label)
         return None
     reason = _task_snapshot_group_skip_reason(snapshot, codes)
     if reason:
+        if quiet_stats is not None and _skip_reason_is_quiet(reason):
+            quiet_stats["quiet"] = quiet_stats.get("quiet", 0) + 1
+            quiet_stats.setdefault("reasons", []).append((label, reason))
+            return None
         log("   ⏭️ %s: 快照跳过（%s）" % (label, reason))
         return None
     try:
@@ -3084,8 +3106,7 @@ def t_buddy_apps(s, uid, nick, log):
     for task in codes:
         st, cur, tgt = prog(s, task)
         if st is None:
-            # 未下发（如 Buddy_App_QQ 已下线）→ 不发 buddyapp 五连
-            log("   %s: 当前任务列表未下发（可能已下线），跳过" % task)
+            # 未下发（如 Buddy_App_QQ 已下线）→ 静默跳过，不发 buddyapp 五连
             continue
         if st in ("completed", "claimed"):
             continue
@@ -6862,8 +6883,11 @@ def run_account(idx, acc, do_desktop):
             log("   ⚠️ 未包含任何「使用类」任务 → 成长中心的今日活跃（热力墙）不会点亮")
             log("      （签到/积分不受影响；想同时点亮热力墙建议保留一个对话类任务：WORKBUDDY_TASKS=checkin,travel,chat_5）")
 
+    task_stats = {"quiet": 0, "reasons": []}
+
     def _run(label, codes, fn):
-        return _run_cloud_task(label, codes, fn, log, snapshot=task_snapshot)
+        return _run_cloud_task(label, codes, fn, log, snapshot=task_snapshot,
+                               quiet_stats=task_stats)
 
     # 前置：无 Buddy 实例时，其余任务 accept 会被服务端拒绝（prerequisite not met: first_buddy）
     first_row = _task_snapshot_row(task_snapshot, "first_buddy")
@@ -6945,6 +6969,18 @@ def run_account(idx, acc, do_desktop):
         t_unknown_tasks(s, uid, nick, log, snapshot=task_snapshot)
     except Exception as e:
         log("   ⚠️任务发现异常: %s" % str(e)[:80])
+    # 自动识别账号任务：只留这个账号真正要做的事，其余静默跳过并汇总一行
+    if task_stats.get("quiet") and isinstance(task_snapshot, dict):
+        _have = task_snapshot.get("have") or set()
+        _act = sorted(task_snapshot.get("actionable") or set())
+        _rdy = sorted(task_snapshot.get("ready") or set())
+        _act_names = "、".join(TASK_NAME_CN.get(c, c) for c in _act[:6])
+        if len(_act) > 6:
+            _act_names += " 等 %d 项" % len(_act)
+        log("   📋 任务自动识别：本账号下发 %d 项（待做 %d%s · 待领奖 %d）· 静默跳过 %d 组（未下发/已领奖/未到时间）"
+            % (len(_have), len(_act),
+               ("：" + _act_names) if _act_names else "", len(_rdy),
+               task_stats["quiet"]))
     # 领奖：按进度补领，不依赖 accept_status 的瞬时状态
     log("  🎁 ── 领奖 ──")
     claim_ready_tasks(s, log)
