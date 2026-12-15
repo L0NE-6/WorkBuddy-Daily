@@ -631,8 +631,9 @@ class CoreBehaviorTests(unittest.TestCase):
         self.assertIn("任务发现部分口径失败", text)
         self.assertIn("mp_new_task", text)
         self.assertIn("未覆盖新任务", text)
-        self.assertIn("等级任务(只发现): first_chat", text)
-        self.assertIn("等级任务需客户端: wechat_linked", text)
+        self.assertIn("等级任务 2 项", text)
+        self.assertIn("first_chat=", text)
+        self.assertIn("wechat_linked=", text)
 
     def test_sequential_tasks_7_uses_pc_flow_and_web_claim(self):
         calls = []

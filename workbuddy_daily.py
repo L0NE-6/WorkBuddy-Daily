@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.60
+🌱 WorkBuddy Daily - 全能签到脚本 v3.61
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -3676,8 +3676,7 @@ def t_redeem(s, uid, nick, log, streak_days=None):
     for tier, need, label in tiers:
         tst = status.get(tier, "")
         if tst == "claimed":
-            log("   🎁兑换%s档: 已兑换过" % label)
-            continue
+            continue  # 已兑换：静默
         if tst == "locked" or (streak_days is not None and streak_days < need):
             continue
         rr = s.post(BASE + "/v2/activity/growth/redeem",
@@ -3691,7 +3690,7 @@ def t_redeem(s, uid, nick, log, streak_days=None):
                                                         d.get("energy_granted", 0),
                                                         d.get("chances_granted", 0), extra))
         elif code == 409:
-            log("   🎁兑换%s档: 已兑换过" % label)
+            pass  # 已兑换：静默
         # 403=天数不足，静默
 
 
@@ -4502,8 +4501,7 @@ def t_first_buddy(s, uid, nick, log, initial_state=None):
                     else prog(s, "first_buddy"))
     have = has_buddy(s)
     if st in ("completed", "claimed") and have is not False:
-        log("   🐱首只Buddy: 已 %s %s/%s" % (st, cur, tgt))
-        return
+        return  # 已完成：静默
     if have is False and st in ("completed", "claimed"):
         log("   🐱首只Buddy: 任务已 %s，但服务端无 Buddy 实例 → 尝试补建" % st)
     ensure_first_buddy(s, uid, nick, log)
@@ -5552,6 +5550,13 @@ def t_campaigns(s, uid, nick, log):
         if not rows:
             log("   ⏭️ %s: 活动任务未下发/已结束" % spec["label"])
             continue
+        # 全部任务都已领奖 → 折叠成一行，不再逐条刷「已领奖」
+        _spec_tasks = spec["tasks"]
+        if _spec_tasks and all((rows.get(t["task"]) or {}).get("claimed_at")
+                               for t in _spec_tasks):
+            log("   🎪 %s（%s）: 全部已领奖 %d/%d"
+                % (spec["label"], camp, len(_spec_tasks), len(_spec_tasks)))
+            continue
         log("   🎪 %s（%s）" % (spec["label"], camp))
         for task in spec["tasks"]:
             code = task["task"]
@@ -6263,6 +6268,7 @@ def t_unknown_tasks(s, uid, nick, log, snapshot=None):
     if not rows:
         log("   ⚠️任务发现未取得任何任务行")
         return
+    level_items = []
     for t in rows:
         if not isinstance(t, dict):
             continue
@@ -6273,16 +6279,18 @@ def t_unknown_tasks(s, uid, nick, log, snapshot=None):
         title = str(t.get("title") or t.get("task_title") or t.get("task_name") or "")
         desc = str(t.get("task_desc") or t.get("description") or "")[:50]
         if code in LEVEL_TASK_CODES:
-            if code == "wechat_linked":
-                log("   ⚠️等级任务需客户端: %s %s — 需在官方客户端绑定微信" % (code, title))
-            else:
-                log("   ℹ️等级任务(只发现): %s %s %s" % (code, title, st))
+            # 等级任务是客户端侧行为，脚本只读：合并成一行，不逐条刷屏
+            level_items.append("%s=%s" % (title or code, st or "?"))
+            continue
         elif "subscribe" in code.lower() or "公众号" in (title + desc):
             log("   ⚠️新任务需手动: %s %s (%s) — 需微信扫码关注公众号" % (code, title, desc))
         elif "donat" in code.lower() or "捐款" in desc or "公益" in title:
             log("   ⚠️新任务需手动: %s %s (%s) — 涉及真实捐款" % (code, title, desc))
         else:
             log("   ⚠️未覆盖新任务: %s %s (%s) — 请反馈更新脚本" % (code, title, desc))
+    if level_items:
+        log("   ℹ️ 等级任务 %d 项（客户端侧，脚本只读）：%s"
+            % (len(level_items), " · ".join(level_items)))
 
 
 def claim_ready_tasks(s, log):
@@ -6845,11 +6853,10 @@ def run_account(idx, acc, do_desktop):
             task_snapshot, "skill_1",
             state=(skill_st, skill_cur, skill_tgt))
     desktop_skipped = False
-    if desktop_snapshot_ok and (not need_rich or not need_skill):
-        log("  🖥️ 桌面任务: 快照跳过可结算项 RichMeow=%s skill_1=%s" % (
+    # 快照里桌面任务都已完成/未下发 → 静默（只留真正要做的）
+    if desktop_snapshot_ok and (need_rich or need_skill):
+        log("  🖥️ 桌面任务: 待做 RichMeow=%s skill_1=%s" % (
             rich_st or "未下发", skill_st or "未下发"))
-    elif rich_st is None or skill_st is None:
-        log("  🖥️ 桌面任务: 有任务未下发（RichMeow=%s skill_1=%s），未下发项不执行" % (rich_st, skill_st))
     if (need_rich or need_skill) and not want("desktop", "RichMeow_Chat", "skill_1"):
         log("  🖥️ 桌面任务: 按配置跳过（desktop）")
         need_rich = need_skill = False
@@ -6859,9 +6866,8 @@ def run_account(idx, acc, do_desktop):
         t_desktop_tasks(s, uid, nick, tok, log, need_rich, need_skill)
     elif need_rich or need_skill:
         log("── 桌面任务跳过(--no-desktop): RichMeow=%s skill_1=%s ──" % (need_rich, need_skill))
-    else:
-        if not desktop_skipped:
-            log("  🖥️ 桌面任务: 无需执行（已结算、锁定或未下发），跳过")
+    elif not desktop_skipped:
+        pass  # 桌面任务已结算/未下发：静默，不再打「无需执行」
     # 任务
     log("  ☁️ ── 云端任务 ──")
     if TASK_ONLY or TASK_SKIP:
@@ -6892,7 +6898,7 @@ def run_account(idx, acc, do_desktop):
     # 前置：无 Buddy 实例时，其余任务 accept 会被服务端拒绝（prerequisite not met: first_buddy）
     first_row = _task_snapshot_row(task_snapshot, "first_buddy")
     first_reason = _task_snapshot_skip_reason(task_snapshot, "first_buddy")
-    if first_reason:
+    if first_reason and not _skip_reason_is_quiet(first_reason):
         log("   🐱首只Buddy: 快照状态「%s」，仍回读实例前置" % first_reason)
     t_first_buddy(
         s, uid, nick, log,
@@ -6971,15 +6977,28 @@ def run_account(idx, acc, do_desktop):
         log("   ⚠️任务发现异常: %s" % str(e)[:80])
     # 自动识别账号任务：只留这个账号真正要做的事，其余静默跳过并汇总一行
     if task_stats.get("quiet") and isinstance(task_snapshot, dict):
-        _have = task_snapshot.get("have") or set()
-        _act = sorted(task_snapshot.get("actionable") or set())
-        _rdy = sorted(task_snapshot.get("ready") or set())
-        _act_names = "、".join(TASK_NAME_CN.get(c, c) for c in _act[:6])
-        if len(_act) > 6:
-            _act_names += " 等 %d 项" % len(_act)
-        log("   📋 任务自动识别：本账号下发 %d 项（待做 %d%s · 待领奖 %d）· 静默跳过 %d 组（未下发/已领奖/未到时间）"
-            % (len(_have), len(_act),
-               ("：" + _act_names) if _act_names else "", len(_rdy),
+        # 只统计成长任务（桌面 / 小程序两源）；等级任务是客户端侧只读，不算「待做」
+        _have = set()
+        for _src_key in ("desktop", "mp"):
+            for _row in (((task_snapshot.get("sources") or {}).get(_src_key) or {})
+                         .get("rows") or []):
+                _code = _task_code_of(_row)
+                if _code:
+                    _have.add(_code)
+        _act = sorted((task_snapshot.get("actionable") or set()) & _have)
+        _rdy = sorted((task_snapshot.get("ready") or set()) & _have)
+        _act_known = [c for c in _act if _is_growth_task_code(c)]
+        _act_manual = [c for c in _act if c not in _act_known]
+        _names = "、".join(TASK_NAME_CN.get(c, c) for c in _act_known[:6])
+        if len(_act_known) > 6:
+            _names += " 等 %d 项" % len(_act_known)
+        _manual_txt = ""
+        if _act_manual:
+            _manual_txt = " · 需手动 %d：%s" % (
+                len(_act_manual), "、".join(_act_manual[:4]))
+        log("   📋 任务自动识别：本账号下发 %d 项（待做 %d%s · 待领奖 %d%s）· 静默跳过 %d 组（未下发/已领奖/未到时间）"
+            % (len(_have), len(_act_known),
+               ("：" + _names) if _names else "", len(_rdy), _manual_txt,
                task_stats["quiet"]))
     # 领奖：按进度补领，不依赖 accept_status 的瞬时状态
     log("  🎁 ── 领奖 ──")
