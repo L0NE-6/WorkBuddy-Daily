@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.58
+🌱 WorkBuddy Daily - 全能签到脚本 v3.59
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -247,6 +247,7 @@ TASK_NAME_CN = {
     "Expert_Philanthropy": "公益专家",
     "Hp_Appearance": "和平精英主题",
     "Buddy_App": "发现应用",
+    "Buddy_APP_Click": "体验发现应用",
     "Buddy_App_QQ": "企鹅教师助手",
     "Model_chat_GLM5.2": "GLM-5.2模型对话",
     "black_cat": "夜猫子活动",
@@ -3056,7 +3057,7 @@ def _buddy_app_codes(snapshot=None, rows=None):
     WorkBuddy 会不定时上线新版「体验 WorkBuddy『发现应用』」任务（不同 task_code，
     可能带客户端版本门槛）。这里按标题/描述匹配，避免新 code 未收录就被漏掉。
     """
-    codes = ["Buddy_App", "Buddy_App_QQ"]
+    codes = ["Buddy_App", "Buddy_App_QQ", "Buddy_APP_Click"]
     if rows is None and isinstance(snapshot, dict):
         rows = list((snapshot.get("rows") or {}).values())
     for row in (rows or []):
@@ -6199,7 +6200,8 @@ def t_unknown_tasks(s, uid, nick, log, snapshot=None):
     不参与最终有效期提醒或完成度汇报。
     """
     known = {"create_canvas", "playbook_prompt", "RichMeow_Chat", "Library_read", "Expert_lighthouse",
-             "Expert_Philanthropy", "Hp_Appearance", "Buddy_App", "Buddy_App_QQ", "Model_chat_GLM5.2",
+             "Expert_Philanthropy", "Hp_Appearance", "Buddy_App", "Buddy_APP_Click",
+             "Buddy_App_QQ", "Model_chat_GLM5.2",
              "black_cat", "Expert_team_use_3", "first_buddy", "chat_5", "skill_share", "skill_1", "expert_5",
              "template_5", "automation_1", "workstation_expert", "WorkBuddy_Valorant",
              "expert_use_maidehao", "expert_use_douyinyin",
@@ -6850,7 +6852,8 @@ def run_account(idx, acc, do_desktop):
         _usage = {"chat_5", "model_chat_glm5.2", "desktop", "richmeow_chat", "skill_share", "skill_1", "black_cat",
                   "expert_5", "expert_team_use_3", "template_5", "create_canvas", "playbook_prompt",
                   "sequential_tasks_1", "sequential_tasks_3", "sequential_tasks_5",
-                  "automation_1", "library_read", "hp_appearance", "buddy_app", "buddy_app_qq",
+                  "automation_1", "library_read", "hp_appearance", "buddy_app",
+                  "buddy_app_click", "buddy_app_qq",
                   "expert_lighthouse", "workbuddy_valorant", "expert_use_maidehao",
                   "expert_use_douyinyin", "expert_use_shangjia_xuanchuan",
                   "expert_use_bowangwang"}

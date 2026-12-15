@@ -1,5 +1,24 @@
 # 更新日志
 
+## v65（2026-12-15）
+
+### 线上实测确认：新任务 code 是 `Buddy_APP_Click`
+
+实测日志（v64）：
+```
+Buddy_APP_Click: buddyapp 五连已受理，回读 completed 1/1
+🎁领奖[Buddy_APP_Click]: +50积分+5能量
+```
+动态识别已命中，任务成功领取（+50 积分 + 5 能量）。
+
+### 把 `Buddy_APP_Click` 正式登记（不再只靠动态发现）
+
+- `TASK_NAME_CN` 加 `Buddy_APP_Click` → 「体验发现应用」
+- `_buddy_app_codes()` 默认列表加入 `Buddy_APP_Click`
+- `t_unknown_tasks` 的 known 集合加入该 code —— 不再误报「⚠️未覆盖新任务」
+- `_usage` 别名集合加 `buddy_app_click`
+- 新增测试 `test_buddy_app_click_is_registered`，259 个单测全过
+
 ## v64（2026-12-15）
 
 ### 修复：「发现应用」类任务统一用真机验证过的 Buddy id

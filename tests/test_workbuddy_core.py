@@ -3052,6 +3052,13 @@ class WebReportAndBuddyAppTests(unittest.TestCase):
                                              "title": "发现应用"}}}
         self.assertIn("New_Buddy_Thing", module["_buddy_app_codes"](snapshot=snap))
 
+    def test_buddy_app_click_is_registered(self):
+        """线上实测的新任务 code Buddy_APP_Click 要进入名称表与已知集合。"""
+        names = assignment_value("TASK_NAME_CN")
+        self.assertIn("Buddy_APP_Click", names)
+        module = load_functions("_buddy_app_codes")
+        self.assertIn("Buddy_APP_Click", module["_buddy_app_codes"]())
+
     def test_buddy_app_uses_real_qq_buddy_id_for_all_codes(self):
         """Buddy_App 与动态新任务都要用真机验证过的企鹅教师助手 Buddy id。"""
         seen = []
