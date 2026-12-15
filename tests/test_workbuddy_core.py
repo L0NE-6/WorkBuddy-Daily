@@ -3030,6 +3030,28 @@ class WebReportAndBuddyAppTests(unittest.TestCase):
 
         self.assertIs(True, enter["isFirstPage"])
 
+    def test_buddy_app_codes_discovers_new_discover_app_task(self):
+        """新版「体验 WorkBuddy『发现应用』」若换了 task_code，也要被认出来。"""
+        module = load_functions("_buddy_app_codes")
+        rows = [
+            {"task_code": "Buddy_App", "title": "发现应用"},
+            {"task_code": "Buddy_App_QQ", "title": "企鹅教师助手"},
+            {"task_code": "Discover_App_5_12", "title": "体验 WorkBuddy 「发现应用」",
+             "task_desc": "升级到电脑端5.12.3或以上版本，点击左上角「发现应用」进入任意一个 Buddy 应用。"},
+            {"task_code": "chat_5", "title": "和AI聊天5次"},
+        ]
+        codes = module["_buddy_app_codes"](rows=rows)
+        self.assertIn("Buddy_App", codes)
+        self.assertIn("Buddy_App_QQ", codes)
+        self.assertIn("Discover_App_5_12", codes)
+        self.assertNotIn("chat_5", codes)
+
+    def test_buddy_app_codes_snapshot_rows(self):
+        module = load_functions("_buddy_app_codes")
+        snap = {"rows": {"New_Buddy_Thing": {"task_code": "New_Buddy_Thing",
+                                             "title": "发现应用"}}}
+        self.assertIn("New_Buddy_Thing", module["_buddy_app_codes"](snapshot=snap))
+
     def test_buddy_app_claims_only_after_completed_readback(self):
         claims = []
         calls = {"buddy": 0}

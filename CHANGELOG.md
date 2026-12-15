@@ -1,5 +1,25 @@
 # 更新日志
 
+## v63（2026-12-15）
+
+### 新增：适配 WorkBuddy「体验 WorkBuddy『发现应用』」新任务（50 Credits + 5 能量）
+
+任务要求「升级到电脑端 5.12.3 或以上版本，点击左上角『发现应用』进入任意一个 Buddy 应用」。
+
+- **桌面指纹升到 5.12.3**：`WORKBUDDY_UA_CN` → `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`，
+  `DESKTOP_VERSION_CN` → `5.12.3`，`DESKTOP_COMMIT_CN` → `ecf7b820832c1ea9d8139651012fe64f67514636`，
+  `DESKTOP_RELEASE_CN` → `1796233767233`（5.12.3 分发包 `cli/product.json` 的 genieVersion/commit/date）。
+  旧 5.9.3 指纹上报的 `ideVersion` 低于任务门槛，会被判版本不够。
+- **动态发现新版「发现应用」任务 code**：`_buddy_app_codes()` 除 `Buddy_App` / `Buddy_App_QQ` 外，
+  按任务标题/描述含「发现应用」「Buddy 应用」自动识别新 code；`_is_growth_task_code` 同步识别，
+  快照门控不会把它当未知任务跳过。
+- 动态任务使用真机验证过的「企鹅教师助手」Buddy（`cb_y5Dy46tPQGGWtueMxXbe`）上报 buddy5 五连。
+
+### 测试
+
+- 新增 `test_buddy_app_codes_discovers_new_discover_app_task`、`test_buddy_app_codes_snapshot_rows`；
+  全量 257 个单测通过。
+
 ## v62（2026-12-15）
 
 - `workbuddy_daily.py` 脚本版本号 v3.55 → **v3.56**（之前几版只改了 Release 号，脚本内版本号一直没动）；

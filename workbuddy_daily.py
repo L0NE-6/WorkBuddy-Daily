@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.56
+🌱 WorkBuddy Daily - 全能签到脚本 v3.57
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -166,7 +166,7 @@
    · 礼包补偿：先查 active/claimed/credit_num，再按回执 credit 判定本次到账；本地按活动期防重
    · 企业形态以账号 enterpriseId 为准；token_source 只表示授权流程，不作为跳过任务依据
    · 会话 ID：conversationId 用 UUID v4，request/message ID 用 32 hex 毫秒前缀；不再上报项目缩写前缀
-   · 官方指纹：CN 桌面 UA/版本/commit/releaseDate/cpu/内存对齐 5.9.3，并补 qimei36
+   · 官方指纹：CN 桌面 UA/版本/commit/releaseDate/cpu/内存对齐 5.12.3，并补 qimei36
    · 网页会话收尾：真实对话完成即 stop，失败再 delete；撞 10105 时自动清理同前缀旧会话
    · 凭据失效隔离：AT/RT 过期或格式错只跳过该账号并给出排障提示，不再整轮崩溃
    · 子任务开关：WORKBUDDY_TASKS（白名单）/ WORKBUDDY_SKIP_TASKS（黑名单）——
@@ -225,12 +225,16 @@ CREDITS_EXPIRY_WINDOW_DAYS = 365 * 101
 WEB_CONVERSATIONS_PATH = "/console/webchat/conversations"
 WEB_CONVERSATION_ACTIVE_STATUSES = ("working", "creating", "pending")
 WEB_CONVERSATION_PRUNE_KEEP = 8
-WORKBUDDY_UA_CN = "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0"
-DESKTOP_VERSION_CN = "5.9.3"
-# 5.9.3.42398134-d4692421 官方安装包对应的构建号与 releaseDate；
-# 不要用第三方仓库里抄错的 5.8.x 旧值冒充 5.9.3 指纹。
-DESKTOP_COMMIT_CN = "d46924219e79332f49c37ccebf27292f87001b19"
-DESKTOP_RELEASE_CN = 1793093056315
+WORKBUDDY_UA_CN = "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"
+DESKTOP_VERSION_CN = "5.12.3"
+# 5.12.3 官方分发包 cli/product.json 的 genieVersion / commit / date：
+#   genieVersion = 5.12.3
+#   commit       = ecf7b820832c1ea9d8139651012fe64f67514636
+#   date         = 2026-12-02T17:49:27.233Z → 1796233767233
+# 2026-12 起「发现应用」类任务要求电脑端 ≥ 5.12.3，旧 5.9.3 指纹会被判版本不够。
+# 上一组 5.9.3 三元组（d4692421… / 1793093056315）来自 5.9.3 真机 /v2/report 实采。
+DESKTOP_COMMIT_CN = "ecf7b820832c1ea9d8139651012fe64f67514636"
+DESKTOP_RELEASE_CN = 1796233767233
 UA = WORKBUDDY_UA_CN
 
 # ---------- 任务代码 → 中文名映射 ----------
@@ -1568,9 +1572,14 @@ def _task_snapshot_prog(snapshot, code):
     return _task_status_of(row), progress.get("current"), progress.get("target")
 
 
+# 动态发现的新「发现应用」任务 code（如新版 5.12.3 任务），运行时由 _buddy_app_codes 填充
+_BUDDY_APP_DYNAMIC_CODES = set()
+
+
 def _is_growth_task_code(code):
     code = str(code or "")
-    return code in TASK_NAME_CN or code.startswith("expert_use_")
+    return (code in TASK_NAME_CN or code.startswith("expert_use_")
+            or code in _BUDDY_APP_DYNAMIC_CODES)
 
 
 def _task_snapshot_skip_reason(snapshot, code):
@@ -3041,9 +3050,37 @@ def t_team_3(s, uid, nick, log):
     log("   召唤3次专家团: %s %s/%s" % (st, cur, tgt))
 
 
+def _buddy_app_codes(snapshot=None, rows=None):
+    """Buddy 应用任务代码：固定两个 + 动态发现的「发现应用」类新任务。
+
+    WorkBuddy 会不定时上线新版「体验 WorkBuddy『发现应用』」任务（不同 task_code，
+    可能带客户端版本门槛）。这里按标题/描述匹配，避免新 code 未收录就被漏掉。
+    """
+    codes = ["Buddy_App", "Buddy_App_QQ"]
+    if rows is None and isinstance(snapshot, dict):
+        rows = list((snapshot.get("rows") or {}).values())
+    for row in (rows or []):
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("task_code") or row.get("code") or "").strip()
+        if not code or code in codes:
+            continue
+        blob = " ".join(str(row.get(k) or "") for k in
+                        ("title", "task_title", "task_name", "task_desc", "description"))
+        if "发现应用" in blob or "Buddy 应用" in blob or "Buddy应用" in blob:
+            codes.append(code)
+            globals().setdefault("_BUDDY_APP_DYNAMIC_CODES", set()).add(code)
+    return codes
+
+
 def t_buddy_apps(s, uid, nick, log):
     """发现应用/企鹅教师助手：desktop_buddy5_sequence + report_desktop_events"""
-    for task in ("Buddy_App", "Buddy_App_QQ"):
+    try:
+        codes = _buddy_app_codes(rows=_growth_task_rows(s))
+    except NameError:
+        # 单测按源码装载本函数时不会带上这两个 helper，退回固定两个 code
+        codes = ["Buddy_App", "Buddy_App_QQ"]
+    for task in codes:
         st, cur, tgt = prog(s, task)
         if st is None:
             # 未下发（如 Buddy_App_QQ 已下线）→ 不发 buddyapp 五连
@@ -3051,8 +3088,11 @@ def t_buddy_apps(s, uid, nick, log):
             continue
         if st in ("completed", "claimed"):
             continue
-        buddy_id = QQ_TPL if "QQ" in task else "buddy-app-default"
-        buddy_name = "企鹅教师助手" if "QQ" in task else "发现应用"
+        # 动态发现的新「发现应用」任务：用真机验证过的「企鹅教师助手」Buddy
+        # （cb_y5Dy46tPQGGWtueMxXbe）；「进入任意一个 Buddy 应用」用它可以满足。
+        dynamic = task not in ("Buddy_App", "Buddy_App_QQ")
+        buddy_id = QQ_TPL if ("QQ" in task or dynamic) else "buddy-app-default"
+        buddy_name = "企鹅教师助手" if ("QQ" in task or dynamic) else "发现应用"
         evs = desktop_buddy5_sequence(uid, nick, buddy_id, buddy_name)
         try:
             report_status = report_desktop_events(s, uid, nick, evs)
@@ -3068,7 +3108,8 @@ def t_buddy_apps(s, uid, nick, log):
                 claim(s, task, log)
         except Exception as e:
             log("   %s: buddyapp failed %s" % (task, str(e)[:60]))
-    log("   发现应用/企鹅教师助手: %s / %s" % (prog(s, "Buddy_App")[0], prog(s, "Buddy_App_QQ")[0]))
+    log("   发现应用/企鹅教师助手: %s" % " / ".join(
+        "%s=%s" % (c, prog(s, c)[0]) for c in codes))
 
 
 def _fetch_hp_theme(s):
@@ -6839,7 +6880,8 @@ def run_account(idx, acc, do_desktop):
     _checkin_state = {}
     _run("每日签到", ["checkin"], lambda: t_sign(s, uid, nick, log, _checkin_state))
     _run("召唤3次专家团", ["Expert_team_use_3"], lambda: t_team_3(s, uid, nick, log))
-    _run("发现应用/企鹅教师助手", ["Buddy_App", "Buddy_App_QQ"], lambda: t_buddy_apps(s, uid, nick, log))
+    _run("发现应用/企鹅教师助手", _buddy_app_codes(snapshot=task_snapshot),
+         lambda: t_buddy_apps(s, uid, nick, log))
     _run("和平精英主题", ["Hp_Appearance"], lambda: t_theme(s, uid, nick, log))
     _run("体验资料库", ["Library_read"], lambda: t_library(s, uid, nick, log))
     _run("设计/自动化/灵感", ["create_canvas", "automation_1", "playbook_prompt"],

@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v62**（2026-12-15） · 最新更新：脚本版本号 v3.56；五份翻译文档补齐 v60 新增环境变量
+> 当前版本：**v63**（2026-12-15） · 最新更新：适配「体验 WorkBuddy『发现应用』」新任务（5.12.3 指纹 + 动态任务 code）
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -493,7 +493,7 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 | 5 | 体验资料库 | web 域点击事件 |
 | 6 | 腾讯轻量云专家 | 真实对话 + 桌面链（`has_expert`）+ `actual_use(mode:LOCAL)` |
 | 7 | 和平精英主题 | 主题目录取真 `resource_key` + `appearance_skin_apply` 遥测 |
-| 8 | 发现应用 | Buddy 五连事件链 |
+| 8 | 发现应用 | Buddy 五连事件链；新版「体验 WorkBuddy『发现应用』」任务按标题动态识别，自动覆盖（含 5.12.3 指纹）|
 | 9 | 企鹅教师助手 | Buddy 五连事件链 |
 | 10 | GLM-5.2模型对话 | 真实 AI 对话 |
 | 11 | 和AI聊天5次 | 真实 AI 对话 |
@@ -640,7 +640,7 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 - **⏰ 智能续期**：距上次刷新 > 10 天或 AT 7 天内过期才刷新，避免无谓轮换。
 - **🔄 API 重试**：网络错误 / 5xx 自动指数退避重试 3 次；`--gap` 可调写动作间隔防频控。
 - **🎛️ 子任务开关**：`WORKBUDDY_TASKS`（白名单）/ `WORKBUDDY_SKIP_TASKS`（黑名单）可自由裁剪要执行的子任务（含玩法），被跳过的任务不会被完成也不会被领奖——适合把积分分摊到后面几个月领。
-- **🔗 稳定设备指纹**：每账号稳定派生 machineId/sessionId/qimei36；国内桌面 UA、版本、commit、releaseDate、CPU/内存与 5.9.3 真机口径对齐。
+- **🔗 稳定设备指纹**：每账号稳定派生 machineId/sessionId/qimei36；国内桌面 UA、版本、commit、releaseDate、CPU/内存与 5.12.3 分发包口径对齐（2026-12 起「发现应用」类任务要求电脑端 ≥ 5.12.3）。
 - **🔄 续期头对齐**：CN refresh 带当前 AT 的 `Authorization: Bearer ...`、`X-Request-ID`、`X-User-Id`、`X-Domain`；AT/uid 缺失时保持旧的纯 RT 刷新形态，不伪造身份。
 - **💰 积分明细口径**：`credits_report.py` 的 `get-user-resource` 带分页 / 产品码 / 状态 / 到期时间窗，按 `CycleCapacityRemain[Precise]` 与 `CapacityType=4` 区分月度资源；旧 `CapacityRemain` 回包仍可读。
 - **📡 多域上报**：桌面域 + Web 域 + 小程序域三通道事件上报，完整覆盖所有任务类型。
@@ -785,7 +785,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v62`（2026-12-15，脚本版本号 v3.56 + 翻译文档补齐）· **脚本版本**：`v3.56` · **登录工具**：`v2.1`
+- **当前发布版**：`v63`（2026-12-15，适配发现应用新任务）· **脚本版本**：`v3.57` · **登录工具**：`v2.1`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 
