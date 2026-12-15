@@ -1,5 +1,17 @@
 # 更新日志
 
+## v64（2026-12-15）
+
+### 修复：「发现应用」类任务统一用真机验证过的 Buddy id
+
+参考社区实测（`misakano7545/workbuddy2api-panel`、`jichie/magpie-workbuddy-tasks` 0.4.12）：
+`Buddy_App` 与 `Buddy_App_QQ` 都用「企鹅教师助手」的 `cb_y5Dy46tPQGGWtueMxXbe` 上报 buddy5 五连，
+进入它会把「进入任意一个 Buddy 应用」和「企鹅教师助手」两项一起点亮。
+
+- 旧代码给 `Buddy_App` 用的 `buddy-app-default` 是占位 id，不是真实应用
+- 现在所有 buddy 任务（含动态发现的新「发现应用」任务）统一用 `cb_y5Dy46tPQGGWtueMxXbe` / `企鹅教师助手`
+- 新增测试 `test_buddy_app_uses_real_qq_buddy_id_for_all_codes`
+
 ## v63（2026-12-15）
 
 ### 新增：适配 WorkBuddy「体验 WorkBuddy『发现应用』」新任务（50 Credits + 5 能量）

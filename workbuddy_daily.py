@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.57
+🌱 WorkBuddy Daily - 全能签到脚本 v3.58
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -3088,11 +3088,11 @@ def t_buddy_apps(s, uid, nick, log):
             continue
         if st in ("completed", "claimed"):
             continue
-        # 动态发现的新「发现应用」任务：用真机验证过的「企鹅教师助手」Buddy
-        # （cb_y5Dy46tPQGGWtueMxXbe）；「进入任意一个 Buddy 应用」用它可以满足。
-        dynamic = task not in ("Buddy_App", "Buddy_App_QQ")
-        buddy_id = QQ_TPL if ("QQ" in task or dynamic) else "buddy-app-default"
-        buddy_name = "企鹅教师助手" if ("QQ" in task or dynamic) else "发现应用"
+        # 统一用真机验证过的「企鹅教师助手」Buddy（cb_y5Dy46tPQGGWtueMxXbe）：
+        # 实测进入它会把 Buddy_App（进入任意一个 Buddy 应用）与 Buddy_App_QQ 一并点亮；
+        # 旧代码给 Buddy_App 用的 "buddy-app-default" 是占位 id，不是真实应用。
+        buddy_id = QQ_TPL
+        buddy_name = "企鹅教师助手"
         evs = desktop_buddy5_sequence(uid, nick, buddy_id, buddy_name)
         try:
             report_status = report_desktop_events(s, uid, nick, evs)

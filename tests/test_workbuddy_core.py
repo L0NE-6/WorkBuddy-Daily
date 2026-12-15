@@ -3052,6 +3052,27 @@ class WebReportAndBuddyAppTests(unittest.TestCase):
                                              "title": "发现应用"}}}
         self.assertIn("New_Buddy_Thing", module["_buddy_app_codes"](snapshot=snap))
 
+    def test_buddy_app_uses_real_qq_buddy_id_for_all_codes(self):
+        """Buddy_App 与动态新任务都要用真机验证过的企鹅教师助手 Buddy id。"""
+        seen = []
+
+        def prog(session, code):
+            if code in ("Buddy_App", "Discover_App_5_12"):
+                return "accepted", 0, 1
+            return None, None, None
+
+        module = load_functions(
+            "t_buddy_apps",
+            prog=prog,
+            QQ_TPL="cb_y5Dy46tPQGGWtueMxXbe",
+            desktop_buddy5_sequence=lambda uid, nick, bid, bname: seen.append((bid, bname)) or [],
+            report_desktop_events=lambda *args: 200,
+            claim=lambda session, code, log: True,
+            time=types.SimpleNamespace(sleep=lambda seconds: None),
+        )
+        module["t_buddy_apps"](object(), "uid-1", "nick", lambda m: None)
+        self.assertIn(("cb_y5Dy46tPQGGWtueMxXbe", "企鹅教师助手"), seen)
+
     def test_buddy_app_claims_only_after_completed_readback(self):
         claims = []
         calls = {"buddy": 0}
@@ -3067,6 +3088,7 @@ class WebReportAndBuddyAppTests(unittest.TestCase):
         module = load_functions(
             "t_buddy_apps",
             prog=prog,
+            QQ_TPL="cb_y5Dy46tPQGGWtueMxXbe",
             desktop_buddy5_sequence=lambda *args: [],
             report_desktop_events=lambda *args: 200,
             claim=lambda session, code, log: claims.append(code),
