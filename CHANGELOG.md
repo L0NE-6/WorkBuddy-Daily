@@ -1,13 +1,40 @@
 # 更新日志
 
-## 未发布（青龙本地登录修复）
+## v61（2026-12-15）
 
-- 修复青龙本地登录自动写回：本机 OpenAPI 请求改用 `Session(trust_env=False)`，不再把非法 `trust_env` 参数传给 `requests.get()`。
-- 支持青龙同名变量使用 `&` 拼接的最终环境值，主脚本与登录工具都能正确拆分多账号。
-- 刷新失败或刷新后的 AT/RT 校验失败时不再落盘、不覆盖已有面板变量；成功时使用刷新返回的新 AT/RT。
-- 已有凭据文件会主动收紧到 `0600`，部分同名变量写回失败或清理失败不再静默报告成功。
-- README 改为从 `WORKBUDDY_PHONE`、`WORKBUDDY_SMS_CODE_FILE` / stdin 输入，不再引导把验证码写入命令行。
-- 新增 255 项离线回归覆盖。
+- 修复 Issue #73：`.github/workflows/test.yml` 的 job 加 `if: github.repository == 'L0NE-6/WorkBuddy-Daily'`，
+  fork 上触发后直接 skip，不再因环境差异（私有 fork 的凭据文件、拆分架构的 workflow）必然失败；
+- 本仓 `test.yml` 仍照常运行，255 项离线测试全通过。
+
+## v60（2026-12-14）
+
+### 新增
+
+- **强制真实对话点亮活跃地图**（Issue #68）：`WORKBUDDY_ACTIVITY_FORCE_CHAT=1` / `--activity-force-chat`
+  跳过合成 `chat_request_send`，直接调免费模型 `glm-5.2` 跑一次真实对话，再用热力图 `score > 0` 回读确认；
+- **App 任务会话自动清理**（Issue #70）：「解锁 App 强大能力」判据落库后删除 App 云端会话，
+  客户端不再堆满 `Simple greeting test`；`WORKBUDDY_CAMPAIGN_APP_CLEANUP=0` 可关闭；
+  新增 `WORKBUDDY_SKIP_CAMPAIGN_APP=1` 可完全跳过该任务（少 100 积分）；
+- **青龙服务器本地登录**（PR #72）：`qinglong_local_login.py`，短信登录拆成 `send` / `login`
+  两次无交互调用，成功后写回面板环境变量 `WORKBUDDY_REFRESH_TOKEN`。
+
+### 修复
+
+- **令牌池 RT 被吊销时回退环境变量**（Issue #71）：`auto_refresh()` 续期返回 revoked 时，
+  从环境变量找同账号新 RT 覆盖后重试；按 JWT `iat` 判断新旧，重新登录的新 RT 能覆盖旧令牌池；
+  401 后的 `_refresh_account_once()` 补 revoked 排查提示。
+
+### 安全加固（PR #72）
+
+- 凭据文件 `0600` 先定权限再写；加入 `.gitignore`；
+- 手机号/验证码从环境变量/文件/stdin 读取，不进 argv；
+- 本地青龙 API 调用 `trust_env=False`；`QL_PORT` 校验 1–65535；
+- 短信/登录/刷新请求恢复 TLS 校验（无 `verify=False` 残留）；
+- `mask()` 的 `v[-0:]` 切片陷阱修复。
+
+### 测试
+
+- 新增 `tests/test_qinglong_local_login.py` 与 `.github/workflows/test.yml`，全量 255 个单测通过。
 
 ## v59（2026-11-26）
 

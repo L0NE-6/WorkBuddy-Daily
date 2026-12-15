@@ -6,6 +6,10 @@ on:
 
 jobs:
   test:
+    # 只在主仓库跑：fork 继承本文件后会因环境差异（私有 fork 的凭据文件、
+    # 拆分架构的 workflow）必然失败，白耗 Actions 分钟数并制造红叉噪音。
+    # 需要手动在 fork 上跑时可去掉本行，或改用 issue #73 里提到的 workflow_dispatch 变体。
+    if: github.repository == 'L0NE-6/WorkBuddy-Daily'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
