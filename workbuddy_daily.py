@@ -7519,10 +7519,13 @@ def _notify_or_skip(summaries):
     mode = (os.environ.get("WORKBUDDY_NOTIFY") or "always").strip().lower()
     if mode in ("0", "off", "no", "false", "none"):
         return
-    if mode == "fail" and _notify_ok(summaries):
+    ok = _notify_ok(summaries)
+    if mode == "fail" and ok:
         print("ℹ️ 本轮无异常，按 WORKBUDDY_NOTIFY=fail 跳过推送")
         return
-    send_notify_all("🌱 WorkBuddy 签到报告", build_summary(summaries))
+    title = ("✅ WorkBuddy 签到成功" if ok
+             else "❌ WorkBuddy 签到失败")
+    send_notify_all(title, build_summary(summaries))
 
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
