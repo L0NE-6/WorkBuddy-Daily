@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v67**（2026-12-15） · 最新更新：日志按任务 API 精简 —— 等级任务折叠、已领奖静默、汇总只算成长任务
+> 当前版本：**v68**（2026-12-27） · 最新更新：修 #76 buddy_visible 误判 + 新增 Telegram / 飞书推送（#77）
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -167,6 +167,9 @@ pip3 install requests
 | `WECOM_WEBHOOK` | ⬜ | 可选，企业微信群机器人 webhook（或仅 key） |
 | `DINGTALK_WEBHOOK` | ⬜ | 可选，钉钉群机器人 webhook（安全设置：自定义关键词或加签） |
 | `DINGTALK_SECRET` | ⬜ | 可选，钉钉加签密钥（机器人选「加签」时必填） |
+| `TELEGRAM_BOT_TOKEN` | ⬜ | 可选，Telegram 机器人令牌（@BotFather） |
+| `TELEGRAM_CHAT_ID` | ⬜ | 可选，Telegram 接收会话 id（私聊/群/频道） |
+| `FEISHU_WEBHOOK` | ⬜ | 可选，飞书群机器人 webhook（完整 URL 或仅 hook token） |
 | `QL_CLIENT_ID` + `QL_CLIENT_SECRET` | ⬜ | 可选（**青龙 2.18+ 用面板默认通知时必填**）：面板 →「应用授权」→ 新建应用，勾选 **system** 权限，把 client_id / client_secret 填进来。脚本用 `GET /open/auth/token` 换令牌（30 天有效，每次运行现换）后调 `PUT /open/system/notify` |
 | `QL_URL` / `QL_DIR` / `QL_TOKEN` | ⬜ | 可选：面板地址（默认 `http://127.0.0.1:5700`）/ 数据目录（默认 `/ql`）/ 旧版面板 token；旧版还会自动读 `$QL_DIR/config/auth.json` 与 `$QL_DIR/data/config/auth.json` |
 | `WORKBUDDY_TASKS` | ⬜ | 可选，白名单子任务（如 `checkin,travel`） |
@@ -403,6 +406,9 @@ python daily_forward.py daily.log --wx
 | `WECOM_WEBHOOK` | ⬜ | 可选，企业微信群机器人。填完整 webhook URL，或只填 key（自动补全域名） |
 | `DINGTALK_WEBHOOK` | ⬜ | 可选，钉钉群机器人。安全设置选「自定义关键词」时，标题里带该词即可；选「加签」则再加 `DINGTALK_SECRET` |
 | `DINGTALK_SECRET` | ⬜ | 可选，钉钉加签密钥（`SEC` 开头那串） |
+| `TELEGRAM_BOT_TOKEN` | ⬜ | 可选，Telegram 机器人令牌（@BotFather 创建机器人后给） |
+| `TELEGRAM_CHAT_ID` | ⬜ | 可选，Telegram 接收会话 id（私聊、群组或频道；群/频道为负数） |
+| `FEISHU_WEBHOOK` | ⬜ | 可选，飞书群机器人 webhook（完整 URL，或只填 hook token 自动补全域名） |
 | `QL_CLIENT_ID` + `QL_CLIENT_SECRET` | ⬜ | 可选（**青龙 2.18+ 用面板默认通知时必填**）：面板 →「应用授权」→ 新建应用，勾选 **system** 权限，把 client_id / client_secret 填进来 → 脚本换令牌后调 `PUT /open/system/notify` |
 | `QL_URL` / `QL_DIR` / `QL_TOKEN` | ⬜ | 可选：面板地址（默认 `http://127.0.0.1:5700`）/ 数据目录（默认 `/ql`）/ 旧版面板 token；旧版自动读 `$QL_DIR/config/auth.json` 与 `$QL_DIR/data/config/auth.json` |
 | `WORKBUDDY_TASKS` | ⬜ | 可选，**白名单**：只跑列出的子任务（逗号/空格/顿号分隔，大小写不敏感） |
@@ -785,7 +791,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v67`（2026-12-15，日志按任务 API 精简）· **脚本版本**：`v3.61` · **登录工具**：`v2.1`
+- **当前发布版**：`v68`（2026-12-27，buddy_visible 修复 + Telegram/飞书推送）· **脚本版本**：`v3.62` · **登录工具**：`v2.1`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 

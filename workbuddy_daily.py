@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.61
+🌱 WorkBuddy Daily - 全能签到脚本 v3.62
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -72,6 +72,9 @@
    WECOM_WEBHOOK             【可选】企业微信群机器人（完整 URL 或仅 key）
    DINGTALK_WEBHOOK          【可选】钉钉群机器人 webhook（安全设置：自定义关键词或加签）
    DINGTALK_SECRET           【可选】钉钉加签密钥（机器人选「加签」时必填）
+   TELEGRAM_BOT_TOKEN        【可选】Telegram 机器人令牌（@BotFather 拿）
+   TELEGRAM_CHAT_ID          【可选】Telegram 接收会话 id（私聊/群/频道，如 123456789 或 -1001234567890）
+   FEISHU_WEBHOOK            【可选】飞书群机器人 webhook（完整 URL 或仅 hook token）
    QL_CLIENT_ID/SECRET       【可选】青龙默认通知（2.18+ 必填这组）：面板「应用授权」
                              新建应用并勾选 system 权限，把 client_id / client_secret 填进来
    QL_URL / QL_DIR / QL_TOKEN
@@ -3540,7 +3543,10 @@ def _travel_observe(s, uid, nick, log, claim_arrived):
         vis = s.get(BASE + "/v2/activity/growth/buddy/visible", timeout=20, verify=False).json()
         if _api_code_ok(vis.get("code")):
             vd = vis.get("data") or {}
-            if not vd.get("buddy_visible", True) or not vd.get("has_buddy", True):
+            # buddy_visible 只是 PC 端「显示 Buddy」的显示偏好（隐藏弹窗会 POST
+            # {visible:false}），不代表没有 Buddy；用它拦截会把已到达的旅行礼物
+            # 和盲盒整段跳过（#76）。只有 has_buddy 才决定能不能玩。
+            if not vd.get("has_buddy", True):
                 log("   🐾旅行: 无Buddy，跳过盲盒与派出")
                 return {"state": "no_buddy"}
         observed = _read_travel_status(s, log)
@@ -7257,6 +7263,62 @@ def _dingtalk_notify(title, content):
     return False
 
 
+def _telegram_notify(title, content):
+    """Telegram 机器人推送；未配置 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 则跳过。
+
+    · TELEGRAM_BOT_TOKEN：@BotFather 创建机器人后给的令牌
+    · TELEGRAM_CHAT_ID：接收方会话 id（私聊、群组或频道；群/频道是负数）
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return False
+    msg = "%s\n%s" % (title, content)
+    if len(msg) > 4000:
+        msg = msg[:3900] + "\n...(内容过长已截断)"
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post("https://api.telegram.org/bot%s/sendMessage" % token,
+                   json={"chat_id": chat_id, "text": msg,
+                         "disable_web_page_preview": True},
+                   timeout=20, verify=False)
+        d = r.json()
+        if d.get("ok"):
+            print("📢 Telegram 推送成功")
+            return True
+        print("📢 Telegram 推送失败: %s" % str(d.get("description", ""))[:80])
+    except Exception as e:
+        print("📢 Telegram 异常: %s" % str(e)[:80])
+    return False
+
+
+def _feishu_notify(title, content):
+    """飞书（Lark）群机器人推送；未配置 FEISHU_WEBHOOK 则跳过。
+
+    FEISHU_WEBHOOK 支持两种形态：
+      · 完整 webhook URL：https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+      · 仅 hook token：xxxx（自动补全 URL）
+    """
+    raw = os.environ.get("FEISHU_WEBHOOK", "").strip()
+    if not raw:
+        return False
+    url = raw if raw.startswith("http") else (
+        "https://open.feishu.cn/open-apis/bot/v2/hook/" + raw)
+    msg = "%s\n%s" % (title, content)
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(url, json={"msg_type": "text", "content": {"text": msg}},
+                   timeout=20, verify=False)
+        d = r.json()
+        if d.get("code") == 0 or d.get("StatusCode") == 0:
+            print("📢 飞书推送成功")
+            return True
+        print("📢 飞书推送失败: %s" % str(d.get("msg") or d.get("StatusMessage") or "")[:80])
+    except Exception as e:
+        print("📢 飞书异常: %s" % str(e)[:80])
+    return False
+
+
 def _serverchan_notify(title, content):
     """Server酱 推送（微信）；未配置 SERVERCHAN_SENDKEY 则跳过。
 
@@ -7389,10 +7451,13 @@ def send_notify_all(title, content):
                _serverchan_notify(title, content),  # Server酱 (微信)
                _wecom_notify(title, content),      # 企业微信
                _dingtalk_notify(title, content),   # 钉钉
+               _telegram_notify(title, content),   # Telegram
+               _feishu_notify(title, content),     # 飞书
                _ql_notify(title, content)]         # 青龙面板默认通知
     if not any(results):
         print("ℹ️ 未配置推送渠道（PUSHPLUS_TOKEN / BARK_URL / WXPUSHER_APP_TOKEN+WXPUSHER_UID / "
               "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / "
+              "TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID / FEISHU_WEBHOOK / "
               "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
     return any(results)
 

@@ -4281,3 +4281,101 @@ class CampaignEventShapeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TravelBuddyVisibleRegression(unittest.TestCase):
+    """#76：buddy_visible=false 只是 PC 端隐藏 Buddy 的显示偏好，不能当成「无 Buddy」。"""
+
+    def test_travel_probe_not_skipped_when_buddy_hidden(self):
+        class Session:
+            def __init__(self):
+                self.calls = []
+
+            def get(self, url, **kwargs):
+                path = url.split("/v2/activity/growth", 1)[1]
+                self.calls.append(path)
+                if path == "/buddy/visible":
+                    return FakeResponse(payload={
+                        "code": 0, "data": {"has_buddy": True, "buddy_visible": False}})
+                if path == "/buddy/travel/status":
+                    return FakeResponse(payload={
+                        "code": 0,
+                        "data": {"state": "arrived", "record_id": "record-9",
+                                 "daily_limit_reached": False}})
+                raise AssertionError("unexpected GET: " + path)
+
+        module = load_functions(
+            "_api_code_ok", "_dig", "_read_travel_status", "_travel_observe",
+            "t_travel_probe", BASE="https://example.test")
+        logs = []
+        out = module["t_travel_probe"](Session(), "u1", "nick", logs.append)
+        self.assertIsNotNone(out)
+        self.assertNotEqual("no_buddy", out.get("state"))
+        self.assertEqual("arrived", out.get("state"))
+
+    def test_travel_probe_skipped_without_buddy(self):
+        class Session:
+            def get(self, url, **kwargs):
+                path = url.split("/v2/activity/growth", 1)[1]
+                if path == "/buddy/visible":
+                    return FakeResponse(payload={
+                        "code": 0, "data": {"has_buddy": False, "buddy_visible": False}})
+                raise AssertionError("unexpected GET: " + path)
+
+        module = load_functions(
+            "_api_code_ok", "_dig", "_read_travel_status", "_travel_observe",
+            "t_travel_probe", BASE="https://example.test")
+        logs = []
+        out = module["t_travel_probe"](Session(), "u1", "nick", logs.append)
+        self.assertEqual({"state": "no_buddy"}, out)
+
+
+class NotifyTelegramFeishu(unittest.TestCase):
+    """#77：新增 Telegram / 飞书群机器人推送渠道。"""
+
+    def test_telegram_and_feishu_notify(self):
+        calls = []
+
+        class _Resp:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+        class _Session:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, timeout=None, verify=None):
+                calls.append((url, json))
+                if "telegram" in url:
+                    return _Resp({"ok": True})
+                return _Resp({"code": 0})
+
+        class _Requests:
+            Session = _Session
+
+        module = load_functions("_telegram_notify", "_feishu_notify", requests=_Requests, os=os)
+        env = {
+            "TELEGRAM_BOT_TOKEN": "tok123",
+            "TELEGRAM_CHAT_ID": "987654",
+            "FEISHU_WEBHOOK": "https://open.feishu.cn/open-apis/bot/v2/hook/hook-abc",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertTrue(module["_telegram_notify"]("标题", "正文"))
+            self.assertTrue(module["_feishu_notify"]("标题", "正文"))
+
+        self.assertEqual("https://api.telegram.org/bottok123/sendMessage", calls[0][0])
+        self.assertEqual("987654", calls[0][1]["chat_id"])
+        self.assertIn("标题", calls[0][1]["text"])
+        self.assertEqual(env["FEISHU_WEBHOOK"], calls[1][0])
+        self.assertEqual("text", calls[1][1]["msg_type"])
+        self.assertIn("正文", calls[1][1]["content"]["text"])
+
+    def test_notify_skipped_without_config(self):
+        module = load_functions("_telegram_notify", "_feishu_notify", requests=object(), os=os)
+        env = {"TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": "", "FEISHU_WEBHOOK": ""}
+        with mock.patch.dict(os.environ, env):
+            self.assertFalse(module["_telegram_notify"]("t", "c"))
+            self.assertFalse(module["_feishu_notify"]("t", "c"))

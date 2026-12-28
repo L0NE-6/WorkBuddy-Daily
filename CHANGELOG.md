@@ -1,5 +1,13 @@
 # 更新日志
 
+## v68（2026-12-27）
+
+- **#76 修 `_travel_observe` 误判**：`buddy_visible` 只是 PC 端「显示 Buddy」的显示偏好，不再当成「无 Buddy」；只按 `has_buddy` 判断。没开过 PC 显示的账号，旅行领奖 / 派出 / 盲盒不再被整段跳过
+- **#77 新增推送渠道**：Telegram（`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`）、飞书群机器人（`FEISHU_WEBHOOK`，完整 URL 或仅 hook token）
+- 回归测试：`TravelBuddyVisibleRegression`、`NotifyTelegramFeishu`；`pytest` 268 passed
+- 脚本版本 v3.62
+
+
 ## v67（2026-12-15）
 
 ### 日志再精简：以任务 API 为准，只留该账号「真要做」的
