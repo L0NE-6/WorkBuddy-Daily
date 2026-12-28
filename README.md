@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v68**（2026-12-27） · 最新更新：修 #76 buddy_visible 误判 + 新增 Telegram / 飞书推送（#77）
+> 当前版本：**v69**（2026-12-28） · 最新更新：签到回执兼容（daily_credit+bonus_credit / 1001 / 锚定文案）+ 状态查询失败仍尝试签到 + 429 回查 + 写操作重试策略与时间预算 + 飞书加签
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -170,6 +170,7 @@ pip3 install requests
 | `TELEGRAM_BOT_TOKEN` | ⬜ | 可选，Telegram 机器人令牌（@BotFather） |
 | `TELEGRAM_CHAT_ID` | ⬜ | 可选，Telegram 接收会话 id（私聊/群/频道） |
 | `FEISHU_WEBHOOK` | ⬜ | 可选，飞书群机器人 webhook（完整 URL 或仅 hook token） |
+| `FEISHU_SECRET` | ⬜ | 可选，飞书加签密钥（机器人安全设置选「签名校验」时填） |
 | `QL_CLIENT_ID` + `QL_CLIENT_SECRET` | ⬜ | 可选（**青龙 2.18+ 用面板默认通知时必填**）：面板 →「应用授权」→ 新建应用，勾选 **system** 权限，把 client_id / client_secret 填进来。脚本用 `GET /open/auth/token` 换令牌（30 天有效，每次运行现换）后调 `PUT /open/system/notify` |
 | `QL_URL` / `QL_DIR` / `QL_TOKEN` | ⬜ | 可选：面板地址（默认 `http://127.0.0.1:5700`）/ 数据目录（默认 `/ql`）/ 旧版面板 token；旧版还会自动读 `$QL_DIR/config/auth.json` 与 `$QL_DIR/data/config/auth.json` |
 | `WORKBUDDY_TASKS` | ⬜ | 可选，白名单子任务（如 `checkin,travel`） |
@@ -184,6 +185,9 @@ pip3 install requests
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（`wb_refresh_tokens.json` / `WORKBUDDY_ACCESS_TOKEN.txt` / 补偿防重等）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希 |
 | `WORKBUDDY_MAKEUP_MAX_PER_RUN` | ⬜ | 可选，每轮最多补签几张（默认 `1`，最高 `10`） |
+| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，主流程总时间预算秒数（默认 `480`）；每个账号开始前检查剩余时间，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
+| `WORKBUDDY_RETRY_BACKOFF` | ⬜ | 可选，网络异常重试退避秒数表，逗号分隔（默认 `5,15,30`） |
+| `WORKBUDDY_CHECKIN_RECHECK_DELAY` | ⬜ | 可选，签到 429「请求处理中」回查前的等待秒数（默认 `3`） |
 
 > 点 **New repository secret**，Name 填上面的名称，Secret 粘贴对应的值，保存。
 >
@@ -409,6 +413,7 @@ python daily_forward.py daily.log --wx
 | `TELEGRAM_BOT_TOKEN` | ⬜ | 可选，Telegram 机器人令牌（@BotFather 创建机器人后给） |
 | `TELEGRAM_CHAT_ID` | ⬜ | 可选，Telegram 接收会话 id（私聊、群组或频道；群/频道为负数） |
 | `FEISHU_WEBHOOK` | ⬜ | 可选，飞书群机器人 webhook（完整 URL，或只填 hook token 自动补全域名） |
+| `FEISHU_SECRET` | ⬜ | 可选，飞书加签密钥（机器人安全设置选「签名校验」时填） |
 | `QL_CLIENT_ID` + `QL_CLIENT_SECRET` | ⬜ | 可选（**青龙 2.18+ 用面板默认通知时必填**）：面板 →「应用授权」→ 新建应用，勾选 **system** 权限，把 client_id / client_secret 填进来 → 脚本换令牌后调 `PUT /open/system/notify` |
 | `QL_URL` / `QL_DIR` / `QL_TOKEN` | ⬜ | 可选：面板地址（默认 `http://127.0.0.1:5700`）/ 数据目录（默认 `/ql`）/ 旧版面板 token；旧版自动读 `$QL_DIR/config/auth.json` 与 `$QL_DIR/data/config/auth.json` |
 | `WORKBUDDY_TASKS` | ⬜ | 可选，**白名单**：只跑列出的子任务（逗号/空格/顿号分隔，大小写不敏感） |
@@ -422,6 +427,9 @@ python daily_forward.py daily.log --wx
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（令牌库 `wb_refresh_tokens.json`、`WORKBUDDY_ACCESS_TOKEN.txt`、补偿防重等的默认落点）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希，不保存凭据或用户标识 |
 | `WORKBUDDY_MAKEUP_MAX_PER_RUN` | ⬜ | 可选，每轮最多补签几张（默认 `1`，最高 `10`） |
+| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，主流程总时间预算秒数（默认 `480`）；每个账号开始前检查剩余时间，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
+| `WORKBUDDY_RETRY_BACKOFF` | ⬜ | 可选，网络异常重试退避秒数表，逗号分隔（默认 `5,15,30`） |
+| `WORKBUDDY_CHECKIN_RECHECK_DELAY` | ⬜ | 可选，签到 429「请求处理中」回查前的等待秒数（默认 `3`） |
 
 > 🎛️ **子任务开关怎么用？** 任务完成后领到的积分有**一个月有效期**，一次全领完容易放过期。
 >
@@ -791,7 +799,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v68`（2026-12-27，buddy_visible 修复 + Telegram/飞书推送）· **脚本版本**：`v3.62` · **登录工具**：`v2.1`
+- **当前发布版**：`v69`（2026-12-28，签到回执兼容 + 状态查询失败仍签到 + 429 回查 + 写操作重试策略与时间预算 + 飞书加签）· **脚本版本**：`v3.63` · **登录工具**：`v2.1`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 

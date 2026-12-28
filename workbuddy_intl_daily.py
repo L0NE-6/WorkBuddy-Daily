@@ -1625,10 +1625,21 @@ def claim_daily(token, uid):
     message = first_text(payload.get("msg"), payload.get("message"))
     if response.status_code == 200 and code == 0:
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-        gained = data.get(
-            "credit",
-            data.get("credits", data.get("reward", data.get("amount"))),
-        )
+        gained = data.get("credit")
+        if not gained:
+            # credit 为 0/缺失时兼容 daily_credit + bonus_credit（新版回执把基础与奖励拆开）
+            daily = data.get("daily_credit")
+            bonus = data.get("bonus_credit")
+            if daily is not None or bonus is not None:
+                gained = sum(
+                    float(v) for v in (daily, bonus)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool))
+                if gained == int(gained):
+                    gained = int(gained)
+        if gained is None:
+            gained = data.get(
+                "credits", data.get("reward", data.get("amount")),
+            )
         delayed = bool(data.get("credit_delayed", data.get("creditDelayed")))
         if delayed:
             return True, "领取成功，积分待入账"

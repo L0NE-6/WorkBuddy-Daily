@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.62
+🌱 WorkBuddy Daily - 全能签到脚本 v3.63
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -75,6 +75,7 @@
    TELEGRAM_BOT_TOKEN        【可选】Telegram 机器人令牌（@BotFather 拿）
    TELEGRAM_CHAT_ID          【可选】Telegram 接收会话 id（私聊/群/频道，如 123456789 或 -1001234567890）
    FEISHU_WEBHOOK            【可选】飞书群机器人 webhook（完整 URL 或仅 hook token）
+   FEISHU_SECRET             【可选】飞书加签密钥（机器人安全设置选「签名校验」时填）
    QL_CLIENT_ID/SECRET       【可选】青龙默认通知（2.18+ 必填这组）：面板「应用授权」
                              新建应用并勾选 system 权限，把 client_id / client_secret 填进来
    QL_URL / QL_DIR / QL_TOKEN
@@ -93,6 +94,11 @@
    WORKBUDDY_ACTIVITY_FORCE_CHAT
                             【可选】强制跳过合成事件，直接调免费模型完成一次对话点亮
                             活跃地图/热力图（默认 0；等价 --activity-force-chat）
+   WORKBUDDY_TIME_BUDGET     【可选】主流程总时间预算秒数（默认 480；每个账号开始前检查
+                            剩余时间，不够就跳过并在汇总里说明；设 0 关闭预算）
+   WORKBUDDY_RETRY_BACKOFF   【可选】网络异常重试退避秒数表，逗号分隔（默认 5,15,30）
+   WORKBUDDY_CHECKIN_RECHECK_DELAY
+                            【可选】签到 429「请求处理中」回查前的等待秒数（默认 3）
 
 获取变量值（首次必看）
    ⚠️ WorkBuddy 5.6.2+ 客户端默认开启 AtRestEncryption：认证文件里的 accessToken/refreshToken
@@ -1281,8 +1287,32 @@ def new_api(tok):
     return s
 
 
-def api_retry(s, method, url, body=None, retries=3, gap=1.0, **kw):
-    """带指数退避重试的 API 请求：网络错误/5xx 自动重试，4xx 不重试。"""
+API_NETWORK_BACKOFF = (5.0, 15.0, 30.0)
+
+
+def _api_network_backoff(attempt):
+    """网络异常重试的退避秒数：默认 5/15/30，可用 WORKBUDDY_RETRY_BACKOFF 覆盖（逗号分隔）。"""
+    raw = (os.environ.get("WORKBUDDY_RETRY_BACKOFF") or "").strip()
+    table = API_NETWORK_BACKOFF
+    if raw:
+        try:
+            parsed = tuple(max(0.0, float(x))
+                           for x in raw.replace("，", ",").split(",") if x.strip())
+        except (TypeError, ValueError):
+            parsed = ()
+        if parsed:
+            table = parsed
+    index = min(max(int(attempt), 1), len(table)) - 1
+    return float(table[index])
+
+
+def api_retry(s, method, url, body=None, retries=3, gap=1.0, idempotent=True, **kw):
+    """带退避重试的 API 请求：网络错误/5xx 自动重试，4xx 不重试。
+
+    · 网络异常按 _api_network_backoff 退避（默认 5/15/30 秒，WORKBUDDY_RETRY_BACKOFF 可调）
+    · 5xx 只对幂等请求重试（gap×次数）；写操作（领奖/领取/上报等）传 idempotent=False，
+      避免上游已受理却重复提交
+    """
     last_err = None
     for i in range(1, retries + 1):
         try:
@@ -1290,7 +1320,7 @@ def api_retry(s, method, url, body=None, retries=3, gap=1.0, **kw):
                 r = s.get(url, timeout=25, verify=False, **kw)
             else:
                 r = s.post(url, json=body, timeout=25, verify=False, **kw)
-            if 500 <= r.status_code < 600 and i < retries:
+            if 500 <= r.status_code < 600 and idempotent and i < retries:
                 last_err = RuntimeError("http %s" % r.status_code)
                 time.sleep(gap * i)
                 continue
@@ -1298,7 +1328,7 @@ def api_retry(s, method, url, body=None, retries=3, gap=1.0, **kw):
         except Exception as e:
             last_err = e
             if i < retries:
-                time.sleep(gap * i)
+                time.sleep(_api_network_backoff(i))
             continue
     if last_err:
         raise last_err
@@ -2404,17 +2434,35 @@ def _checkin_activity_warn(sd):
     return ""
 
 
+CHECKIN_STATUS_PATHS = (
+    "/v2/billing/meter/checkin-activity-status",
+    "/v2/billing/meter/checkin-status",
+)
+
+
 def _checkin_status(s):
     """签到活动读数（只读）：streak_days / total_credits / is_streak_day / next_streak_day / end_time。
 
     与成长中心的「活跃连签」（/v2/activity/growth/streak，热力墙/使用事件驱动）是两套
     完全不同的指标——日志/推送里一律写作「签到连签」以免混淆（issue #21）。
+
+    查询路径按 CHECKIN_STATUS_PATHS 依次尝试：新版带 activity 段的路径失败（异常/非 2xx/
+    业务码非 0）时回退旧路径，两条都失败返回 {}。
     """
-    try:
-        return (s.post(BASE + "/v2/billing/meter/checkin-activity-status", json={}, timeout=20,
-                       verify=False).json().get("data") or {})
-    except Exception:
-        return {}
+    for path in CHECKIN_STATUS_PATHS:
+        try:
+            r = s.post(BASE + path, json={}, timeout=20, verify=False)
+            payload = r.json() or {}
+        except Exception:
+            continue
+        if not (200 <= r.status_code < 300):
+            continue
+        code = payload.get("code") if isinstance(payload, dict) else None
+        if code is not None and not _api_code_ok(code):
+            continue
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data or {}
+    return {}
 
 
 def _checkin_tail(s):
@@ -2723,16 +2771,73 @@ def _is_retryable_checkin_failure(status_code, payload):
     return "稍后重试" in message
 
 
+CHECKIN_RECHECK_DELAY = 3.0
+
+
+def _checkin_recheck_delay():
+    """429「请求处理中」回查前的等待秒数（默认 3 秒，WORKBUDDY_CHECKIN_RECHECK_DELAY 可覆盖）。"""
+    raw = (os.environ.get("WORKBUDDY_CHECKIN_RECHECK_DELAY") or "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            pass
+    return CHECKIN_RECHECK_DELAY
+
+
+def _is_checkin_processing_429(status_code, payload):
+    """429 + code=10001 + 「请求处理中」：上游已受理正在处理，不是失败。"""
+    if _as_int(status_code, -1) != 429 or not isinstance(payload, dict):
+        return False
+    if _as_int(payload.get("code"), -1) != 10001:
+        return False
+    message = str(payload.get("msg") or payload.get("message") or "").strip()
+    return message.startswith("请求处理中")
+
+
+def _is_checkin_already_message(message):
+    """「今日已签到」类回执文案：锚定开头，避免「已签到失败」「未签到」误判。"""
+    pattern = r"^\s*(?:(?:今日|今天)?已签到(?!失败)|已经签到(?!失败)|(?:已经|已)领取|already\b)"
+    return bool(re.match(pattern, str(message or ""), re.IGNORECASE))
+
+
+def _checkin_credit_amount(data):
+    """签到回执金额：credit 为 0/缺失时兼容 daily_credit + bonus_credit 相加。"""
+    if not isinstance(data, dict):
+        return None
+    credit = data.get("credit")
+    if credit not in (None, 0, 0.0, "0", ""):
+        return credit
+    parts = []
+    for key in ("daily_credit", "bonus_credit"):
+        value = data.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            parts.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    if not parts:
+        return credit
+    total = sum(parts)
+    return int(total) if total == int(total) else total
+
+
 def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
     """每日签到 + 签到活动读数（连签天数 / 累计积分 / 连签奖励日）
 
-    先查活动状态，确认在活动期且今天未签才 POST。daily-checkin 对瞬时错误
-    （网络/5xx）有界重试；credit_delayed=true 会明确记为待入账，不当领取失败。
-    只有 HTTP 500 + code=10001 + “稍后重试”进入跨进程补签队列；retry_only
-    只处理已到点的补签状态，不执行主动任务或每日活跃。
+    先查活动状态，确认在活动期且今天未签才 POST。状态查询失败（异常/非 2xx/业务码非 0）
+    不直接放弃：打 warning 后继续调幂等的 daily-checkin，由领取回执判定结果。
+    领取是写操作（idempotent=False），网络异常有界重试；credit_delayed=true 会明确记为
+    待入账，不当领取失败；credit=0 时兼容 daily_credit + bonus_credit。
+    「已签到」业务码含 10001 与 1001，需状态回读确认；「今日已签到」文案用锚定正则匹配。
+    HTTP 429 + code=10001 +「请求处理中」：等待后回查状态，未确认则记待确认（不判失败、
+    不进补签队列）。只有 HTTP 500 + code=10001 + “稍后重试”进入跨进程补签队列；
+    retry_only 只处理已到点的补签状态，不执行主动任务或每日活跃。
 
     `status_out` 为调用方传入的 dict，用于回传签到结论供通知策略判断：
-      checked_in   True=今天确实已签（含幂等命中「今天已签到」）
+      checked_in       True=今天确实已签（含幂等命中「今天已签到」）
+      pending_confirm  True=上游 429 请求处理中，尚未确认（待下次状态查询）
     """
     now = int(time.time())
     retry_record, retry_due = _sign_retry_record(uid, now)
@@ -2784,52 +2889,55 @@ def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
         else:
             log("   ⚠️签到补签%s，两轮机会已用完" % reason)
 
+    status_resp = None
+    status_payload = {}
+    status_ok = False
     try:
-        status_response = api_retry(
+        status_resp = api_retry(
             s, "POST", BASE + "/v2/billing/meter/checkin-activity-status",
             body={}, retries=3, gap=2.0)
-        status_payload = status_response.json() or {}
+        status_payload = status_resp.json() or {}
+        status_ok = True
     except Exception as exc:
-        handle_inconclusive_retry("状态查询异常")
-        log("   ❌签到状态查询失败（网络/5xx 重试后仍失败）: %s" % str(exc)[:60])
-        return
-    if is_enterprise_denial(status_response.status_code, status_payload):
-        clear_retry_state()
-        log("   🏢 企业版账号：上游不支持签到与个人成长任务（本次跳过）")
-        return
-    if not (200 <= status_response.status_code < 300):
-        clear_retry_state()
-        log("   ❌签到状态查询失败: HTTP %s" % status_response.status_code)
-        return
-    status_code = status_payload.get("code")
-    if status_code is not None and not _api_code_ok(status_code):
-        clear_retry_state()
-        log("   ❌签到状态查询失败: %s" % str(
-            status_payload.get("msg") or "code %s" % status_code)[:60])
-        return
-    status_data = status_payload.get("data") or {}
-    if status_data.get("active") is False:
-        name = str(status_data.get("activity_name") or "").strip()
-        clear_retry_state()
-        log("   ℹ️签到活动未开启%s" % ("（%s）" % name if name else ""))
-        after_sign()
-        return
-    if status_data.get("today_checked_in") in (True, 1):
-        clear_retry_state()
-        log("   ✅签到: 今天已签到%s" % _checkin_tail(s))
-        if status_out is not None:
-            status_out["checked_in"] = True
-        after_sign()
-        return
+        log("   ⚠️签到状态查询异常（继续尝试幂等领取）: %s" % str(exc)[:60])
+    if status_resp is not None:
+        if is_enterprise_denial(status_resp.status_code, status_payload):
+            clear_retry_state()
+            log("   🏢 企业版账号：上游不支持签到与个人成长任务（本次跳过）")
+            return
+        if not (200 <= status_resp.status_code < 300):
+            status_ok = False
+            log("   ⚠️签到状态查询失败: HTTP %s（继续尝试幂等领取）" % status_resp.status_code)
+        else:
+            status_code = status_payload.get("code")
+            if status_code is not None and not _api_code_ok(status_code):
+                status_ok = False
+                log("   ⚠️签到状态查询失败: %s（继续尝试幂等领取）" % str(
+                    status_payload.get("msg") or "code %s" % status_code)[:60])
+    if status_ok:
+        status_data = status_payload.get("data") or {}
+        if status_data.get("active") is False:
+            name = str(status_data.get("activity_name") or "").strip()
+            clear_retry_state()
+            log("   ℹ️签到活动未开启%s" % ("（%s）" % name if name else ""))
+            after_sign()
+            return
+        if status_data.get("today_checked_in") in (True, 1):
+            clear_retry_state()
+            log("   ✅签到: 今天已签到%s" % _checkin_tail(s))
+            if status_out is not None:
+                status_out["checked_in"] = True
+            after_sign()
+            return
 
     try:
         claim_response = api_retry(
             s, "POST", BASE + "/v2/billing/meter/daily-checkin",
-            body={}, retries=3, gap=2.0)
+            body={}, retries=3, gap=2.0, idempotent=False)
         claim_payload = claim_response.json() or {}
     except Exception as exc:
         handle_inconclusive_retry("领取请求异常")
-        log("   ❌签到请求失败（网络/5xx 重试后仍失败）: %s" % str(exc)[:60])
+        log("   ❌签到请求失败（网络异常重试后仍失败）: %s" % str(exc)[:60])
         return
     if is_enterprise_denial(claim_response.status_code, claim_payload):
         clear_retry_state()
@@ -2855,6 +2963,24 @@ def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
         else:
             log("   ⚠️签到两轮补签均遇瞬时失败，今日补签队列已结束")
         return
+    if _is_checkin_processing_429(
+            claim_response.status_code, claim_payload):
+        delay = _checkin_recheck_delay()
+        if delay > 0:
+            time.sleep(delay)
+        fresh = _checkin_status(s)
+        if fresh.get("today_checked_in") in (True, 1):
+            clear_retry_state()
+            log("   ✅签到: 429 请求处理中，状态回读确认今日已签%s" % _checkin_tail(s))
+            if status_out is not None:
+                status_out["checked_in"] = True
+            after_sign()
+            return
+        if status_out is not None:
+            status_out["pending_confirm"] = True
+        log("   ⏳签到待确认: 上游 429 请求处理中，稍后以状态查询为准（不判失败、不进补签队列）")
+        after_sign()
+        return
     if not (200 <= claim_response.status_code < 300):
         clear_retry_state()
         log("   ❌签到失败: HTTP %s" % claim_response.status_code)
@@ -2862,8 +2988,7 @@ def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
     claim_code = claim_payload.get("code")
     claim_data = claim_payload.get("data") or {}
     message = str(claim_payload.get("msg") or "").strip()
-    message_lower = message.lower()
-    credit = claim_data.get("credit")
+    credit = _checkin_credit_amount(claim_data)
     credit_delayed = claim_data.get("credit_delayed") is True
     if _api_code_ok(claim_code) and (credit is not None or credit_delayed):
         fresh = _checkin_status(s)
@@ -2880,15 +3005,14 @@ def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
             status_out["checked_in"] = True
         after_sign()
         return
-    if _api_code_ok(claim_code) and any(
-            marker in message_lower for marker in ("已签到", "已领取", "already")):
+    if _api_code_ok(claim_code) and _is_checkin_already_message(message):
         clear_retry_state()
         log("   ✅签到: %s%s" % (message, _checkin_tail(s)))
         if status_out is not None:
             status_out["checked_in"] = True
         after_sign()
         return
-    if claim_code in (10001, "10001"):
+    if claim_code in (10001, "10001", 1001, "1001"):
         clear_retry_state()
         fresh = _checkin_status(s)
         if fresh.get("today_checked_in") in (True, 1):
@@ -2897,7 +3021,8 @@ def t_sign(s, uid, nick, log, status_out=None, retry_only=False):
                 status_out["checked_in"] = True
             after_sign()
             return
-        log("   ❌签到未确认: code 10001 但状态未显示今日已签 %s" % message[:60])
+        log("   ❌签到未确认: code %s 但状态未显示今日已签 %s" % (
+            claim_code, message[:60]))
         after_sign()
         return
     clear_retry_state()
@@ -4214,7 +4339,7 @@ def _benefit_status(s, path):
 
 def _benefit_claim(s, path):
     response = api_retry(
-        s, "POST", CBDOMAIN + path, body={}, retries=3, gap=1.5)
+        s, "POST", CBDOMAIN + path, body={}, retries=3, gap=1.5, idempotent=False)
     try:
         payload = response.json() or {}
     except Exception:
@@ -6668,7 +6793,7 @@ def report_web_event(s, uid, nick, event_code, page_url, element_id, element_nam
           "os": "Win32", "arch": "", "osVersion": "10.0",
           "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
           "machineId": derive_id(uid, "webmachine"), "userId": uid, "userNickname": nick}
-    return api_retry(s, "POST", BASE + "/v2/report", body=[ev])
+    return api_retry(s, "POST", BASE + "/v2/report", body=[ev], idempotent=False)
 
 
 def _accept_with_verify(s, code, log):
@@ -7077,6 +7202,11 @@ def build_summary(summaries):
         )
         note = sm.get("note", "")[:16]
         rest = sm.get("rest") or []
+        if sm.get("skipped_budget"):
+            lines.append("👤 账号%d  %s" % (idx, mask_phone(note)))
+            lines.append("   ⏭️ 时间预算不足，本轮跳过（WORKBUDDY_TIME_BUDGET）")
+            lines.append("")
+            continue
         # 翻译任务代码为中文
         rest_cn = [task_cn(r) for r in rest]
 
@@ -7108,6 +7238,10 @@ def build_summary(summaries):
     lines.append("📊 ══ 总计 ══")
     lines.append("👥 共%d个账号，桌面成长任务完成 %d/%d 项"
                  % (len(summaries), total_done, total_tasks))
+    skipped_budget = sum(1 for sm in summaries if sm.get("skipped_budget"))
+    if skipped_budget:
+        lines.append("⏭️ 时间预算不足，本轮跳过 %d 个账号（WORKBUDDY_TIME_BUDGET）"
+                     % skipped_budget)
 
     # 汇总待办分布（中文）
     all_rest = {}
@@ -7298,6 +7432,8 @@ def _feishu_notify(title, content):
     FEISHU_WEBHOOK 支持两种形态：
       · 完整 webhook URL：https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
       · 仅 hook token：xxxx（自动补全 URL）
+    配置 FEISHU_SECRET（机器人安全设置选「签名校验」）时自动加签：
+      timestamp + sign = base64(HMAC-SHA256(key=f"{timestamp}\\n{secret}", msg=""))
     """
     raw = os.environ.get("FEISHU_WEBHOOK", "").strip()
     if not raw:
@@ -7305,10 +7441,18 @@ def _feishu_notify(title, content):
     url = raw if raw.startswith("http") else (
         "https://open.feishu.cn/open-apis/bot/v2/hook/" + raw)
     msg = "%s\n%s" % (title, content)
+    payload = {"msg_type": "text", "content": {"text": msg}}
+    secret = os.environ.get("FEISHU_SECRET", "").strip()
+    if secret:
+        timestamp = str(int(time.time()))
+        string_to_sign = "%s\n%s" % (timestamp, secret)
+        sign = base64.b64encode(hmac.new(
+            string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()).decode("utf-8")
+        payload["timestamp"] = timestamp
+        payload["sign"] = sign
     try:
         s = requests.Session(); s.trust_env = False
-        r = s.post(url, json={"msg_type": "text", "content": {"text": msg}},
-                   timeout=20, verify=False)
+        r = s.post(url, json=payload, timeout=20, verify=False)
         d = r.json()
         if d.get("code") == 0 or d.get("StatusCode") == 0:
             print("📢 飞书推送成功")
@@ -7457,7 +7601,7 @@ def send_notify_all(title, content):
     if not any(results):
         print("ℹ️ 未配置推送渠道（PUSHPLUS_TOKEN / BARK_URL / WXPUSHER_APP_TOKEN+WXPUSHER_UID / "
               "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / "
-              "TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID / FEISHU_WEBHOOK / "
+              "TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID / FEISHU_WEBHOOK(+FEISHU_SECRET) / "
               "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
     return any(results)
 
@@ -7499,9 +7643,35 @@ def run_sign_retry_only():
             log("✅补签完成")
         elif state.get("retry_exhausted"):
             log("⚠️今日补签队列已耗尽")
+        elif state.get("pending_confirm"):
+            log("⏳上游处理中，待下次状态确认")
         elif state.get("pending_retry"):
             log("⏳仍待下一轮补签")
     print("🏁 本次补签检查完成，触发账号数: %d" % processed)
+
+
+DEFAULT_TIME_BUDGET = 480.0
+TIME_BUDGET_MIN_ACCOUNT = 30.0
+
+
+def _time_budget_seconds():
+    """主流程时间预算（秒）：WORKBUDDY_TIME_BUDGET，默认 480；设 0 关闭预算。"""
+    raw = (os.environ.get("WORKBUDDY_TIME_BUDGET") or "").strip()
+    if not raw:
+        return DEFAULT_TIME_BUDGET
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_TIME_BUDGET
+
+
+def _time_budget_exhausted(started_at, now=None):
+    """剩余预算是否已不够再跑下一个账号（预留 TIME_BUDGET_MIN_ACCOUNT 秒）。"""
+    budget = _time_budget_seconds()
+    if budget <= 0:
+        return False
+    current = time.monotonic() if now is None else now
+    return (budget - (current - started_at)) < TIME_BUDGET_MIN_ACCOUNT
 
 
 def main():
@@ -7546,7 +7716,19 @@ def main():
                 summaries.append(sm)
     else:
         # 云端任务并发，桌面任务串行
+        budget_started = time.monotonic()
         for i, acc in enumerate(ACCOUNTS):
+            if _time_budget_exhausted(budget_started):
+                msg = ("[%s][账号%d] ⏭️ 时间预算不足（WORKBUDDY_TIME_BUDGET=%g 秒），"
+                       "本轮跳过该账号" % (time.strftime("%H:%M:%S"), i + 1,
+                                          _time_budget_seconds()))
+                print(msg)
+                all_msgs.append(msg)
+                summaries.append({
+                    "idx": i + 1, "note": acc.get("note", ""), "done": 0, "total": 0,
+                    "rest": [], "level": "?", "energy": "?", "skipped_budget": True,
+                })
+                continue
             try:
                 msgs_part, sm = run_account(i + 1, acc, do_desktop)
             except Exception as e:      # 单账号异常不拖垮后续账号（issue #12/#13）

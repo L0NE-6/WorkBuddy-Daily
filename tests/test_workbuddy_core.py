@@ -2,6 +2,7 @@ import ast
 import base64
 import contextlib
 import hashlib
+import hmac
 import io
 import json
 import math
@@ -221,6 +222,9 @@ class CoreBehaviorTests(unittest.TestCase):
             t_daily_activity=lambda *args: calls.append("daily-activity"),
             _sign_retry_record=lambda uid, now=None: (None, False),
             _is_retryable_checkin_failure=lambda status, payload: False,
+            _checkin_credit_amount=lambda data: data.get("credit"),
+            _is_checkin_processing_429=lambda status, payload: False,
+            _is_checkin_already_message=lambda message: False,
             time=time,
         )
         logs = []
@@ -255,6 +259,9 @@ class CoreBehaviorTests(unittest.TestCase):
             t_daily_activity=lambda *args: calls.append("daily-activity"),
             _sign_retry_record=lambda uid, now=None: (None, False),
             _is_retryable_checkin_failure=lambda status, payload: False,
+            _checkin_credit_amount=lambda data: data.get("credit"),
+            _is_checkin_processing_429=lambda status, payload: False,
+            _is_checkin_already_message=lambda message: False,
             time=time,
         )
         logs = []
@@ -290,6 +297,9 @@ class CoreBehaviorTests(unittest.TestCase):
             t_daily_activity=lambda *args: None,
             _sign_retry_record=lambda uid, now=None: (None, False),
             _is_retryable_checkin_failure=lambda status, payload: False,
+            _checkin_credit_amount=lambda data: data.get("credit"),
+            _is_checkin_processing_429=lambda status, payload: False,
+            _is_checkin_already_message=lambda message: False,
             time=time,
         )
         first_logs = []
@@ -2642,6 +2652,9 @@ class SignRetryStateMachineTests(unittest.TestCase):
             _checkin_tail=lambda session: "",
             _checkin_status=lambda session: {"today_checked_in": False},
             t_daily_activity=lambda *args: None,
+            _checkin_credit_amount=lambda data: data.get("credit"),
+            _is_checkin_processing_429=lambda status, payload: False,
+            _is_checkin_already_message=lambda message: False,
         )
 
     def test_exact_transient_sign_failure_predicate(self):
@@ -4379,3 +4392,366 @@ class NotifyTelegramFeishu(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             self.assertFalse(module["_telegram_notify"]("t", "c"))
             self.assertFalse(module["_feishu_notify"]("t", "c"))
+
+
+class CheckinCompatAndRetryTests(unittest.TestCase):
+    """v69：签到回执兼容、状态查询失败仍尝试签到、429 回查、写操作重试策略与时间预算。"""
+
+    def _sign_module(self, api_retry, *, checkin_status=None, time_module=time):
+        return load_functions(
+            "_api_code_ok",
+            "_as_int",
+            "_is_checkin_already_message",
+            "_checkin_credit_amount",
+            "_is_checkin_processing_429",
+            "_checkin_recheck_delay",
+            "t_sign",
+            api_retry=api_retry,
+            BASE="https://example.test",
+            is_enterprise_denial=lambda status, payload: False,
+            _checkin_status=checkin_status or (lambda session: {"today_checked_in": False}),
+            _checkin_tail=lambda session: "",
+            t_daily_activity=lambda *args: None,
+            _sign_retry_record=lambda uid, now=None: (None, False),
+            _is_retryable_checkin_failure=lambda status, payload: False,
+            CHECKIN_RECHECK_DELAY=3.0,
+            time=time_module,
+            re=re,
+            os=os,
+        )
+
+    def test_credit_zero_sums_daily_and_bonus(self):
+        def api_retry(session, method, url, **kwargs):
+            if "checkin-activity-status" in url:
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {"active": True, "today_checked_in": False},
+                })
+            return FakeResponse(payload={
+                "code": 0,
+                "data": {"credit": 0, "daily_credit": 10, "bonus_credit": 5},
+            })
+
+        module = self._sign_module(
+            api_retry, checkin_status=lambda s: {"today_checked_in": True})
+        logs, state = [], {}
+        module["t_sign"](object(), "u1", "nick", logs.append, state)
+        self.assertIn("签到成功 +15积分", " ".join(logs))
+        self.assertTrue(state.get("checked_in"))
+
+    def test_code_1001_requires_status_readback(self):
+        states = [{}, {"today_checked_in": True}]
+
+        def api_retry(session, method, url, **kwargs):
+            if "checkin-activity-status" in url:
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {"active": True, "today_checked_in": False},
+                })
+            return FakeResponse(payload={"code": 1001, "msg": "already checked in"})
+
+        module = self._sign_module(
+            api_retry, checkin_status=lambda s: states.pop(0))
+        first_logs, first_state = [], {}
+        module["t_sign"](object(), "u1", "nick", first_logs.append, first_state)
+        self.assertIn("未确认", " ".join(first_logs))
+        self.assertFalse(first_state.get("checked_in"))
+
+        second_logs, second_state = [], {}
+        module["t_sign"](object(), "u1", "nick", second_logs.append, second_state)
+        self.assertIn("状态回读确认今日已签", " ".join(second_logs))
+        self.assertTrue(second_state.get("checked_in"))
+
+    def test_already_message_helper_is_anchored(self):
+        module = load_functions("_is_checkin_already_message", re=re)
+        check = module["_is_checkin_already_message"]
+        for message in ("今日已签到", "今天已签到", "已经签到", "已签到", "已领取",
+                        "Already checked in", "  已签到"):
+            self.assertTrue(check(message), message)
+        for message in ("已签到失败", "未签到", "签到失败：已签到", "领取失败", ""):
+            self.assertFalse(check(message), message)
+
+    def test_sign_already_message_uses_anchored_match(self):
+        cases = (("今日已签到", True), ("Already checked in", True),
+                 ("已签到失败", False), ("未签到", False))
+        for message, expected in cases:
+            with self.subTest(message=message):
+                def api_retry(session, method, url, **kwargs):
+                    if "checkin-activity-status" in url:
+                        return FakeResponse(payload={
+                            "code": 0,
+                            "data": {"active": True, "today_checked_in": False},
+                        })
+                    return FakeResponse(payload={"code": 0, "data": {}, "msg": message})
+
+                module = self._sign_module(
+                    api_retry, checkin_status=lambda s: {"today_checked_in": False})
+                logs, state = [], {}
+                module["t_sign"](object(), "u1", "nick", logs.append, state)
+                self.assertEqual(expected, bool(state.get("checked_in")))
+
+    def test_checkin_status_falls_back_to_legacy_path(self):
+        class Session:
+            def __init__(self, responses):
+                self.responses = list(responses)
+                self.urls = []
+
+            def post(self, url, **kwargs):
+                self.urls.append(url)
+                item = self.responses.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        module = load_functions(
+            "_checkin_status", "_api_code_ok",
+            BASE="https://example.test",
+            CHECKIN_STATUS_PATHS=(
+                "/v2/billing/meter/checkin-activity-status",
+                "/v2/billing/meter/checkin-status",
+            ),
+        )
+        session = Session([
+            RuntimeError("new path down"),
+            FakeResponse(payload={"code": 0, "data": {"today_checked_in": True}}),
+        ])
+        self.assertEqual({"today_checked_in": True}, module["_checkin_status"](session))
+        self.assertTrue(session.urls[-1].endswith("/v2/billing/meter/checkin-status"))
+
+        session = Session([
+            FakeResponse(500, {"code": 0}),
+            FakeResponse(200, {"code": 0, "data": {"today_checked_in": False}}),
+        ])
+        self.assertEqual({"today_checked_in": False}, module["_checkin_status"](session))
+        self.assertEqual(2, len(session.urls))
+
+        session = Session([
+            FakeResponse(200, {"code": 500, "msg": "boom"}),
+            FakeResponse(200, {"code": 500, "msg": "boom"}),
+        ])
+        self.assertEqual({}, module["_checkin_status"](session))
+
+    def test_status_failure_still_attempts_idempotent_claim(self):
+        for status_result in (
+                RuntimeError("status down"),
+                FakeResponse(403, {"code": 0, "data": {}}),
+                FakeResponse(200, {"code": 500, "msg": "status boom"})):
+            with self.subTest(status_result=status_result):
+                calls, claim_kwargs = [], []
+
+                def api_retry(session, method, url, **kwargs):
+                    calls.append(url)
+                    if "checkin-activity-status" in url:
+                        if isinstance(status_result, Exception):
+                            raise status_result
+                        return status_result
+                    claim_kwargs.append(kwargs)
+                    return FakeResponse(payload={"code": 0, "data": {"credit": 8}})
+
+                module = self._sign_module(
+                    api_retry, checkin_status=lambda s: {"today_checked_in": True})
+                logs, state = [], {}
+                module["t_sign"](object(), "u1", "nick", logs.append, state)
+                self.assertIn("继续尝试幂等领取", " ".join(logs))
+                self.assertIn("daily-checkin", " ".join(calls))
+                self.assertIs(False, claim_kwargs[0].get("idempotent"))
+                self.assertTrue(state.get("checked_in"))
+
+    def test_429_processing_rechecks_status_and_marks_success(self):
+        sleeps = []
+        fake_time = types.SimpleNamespace(
+            time=lambda: 1000, sleep=sleeps.append,
+            strftime=time.strftime, gmtime=time.gmtime)
+        fresh = [{"today_checked_in": True}]
+
+        def api_retry(session, method, url, **kwargs):
+            if "checkin-activity-status" in url:
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {"active": True, "today_checked_in": False},
+                })
+            return FakeResponse(429, {"code": 10001, "msg": "请求处理中，请勿重复操作"})
+
+        module = self._sign_module(
+            api_retry, checkin_status=lambda s: fresh.pop(0), time_module=fake_time)
+        logs, state = [], {}
+        module["t_sign"](object(), "u1", "nick", logs.append, state)
+        self.assertEqual([3.0], sleeps)
+        self.assertTrue(state.get("checked_in"))
+        self.assertIn("状态回读确认今日已签", " ".join(logs))
+
+    def test_429_processing_unconfirmed_is_pending_not_failed(self):
+        sleeps = []
+        fake_time = types.SimpleNamespace(
+            time=lambda: 1000, sleep=sleeps.append,
+            strftime=time.strftime, gmtime=time.gmtime)
+
+        def api_retry(session, method, url, **kwargs):
+            if "checkin-activity-status" in url:
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {"active": True, "today_checked_in": False},
+                })
+            return FakeResponse(429, {"code": 10001, "msg": "请求处理中"})
+
+        module = self._sign_module(
+            api_retry, checkin_status=lambda s: {}, time_module=fake_time)
+        logs, state = [], {}
+        module["t_sign"](object(), "u1", "nick", logs.append, state)
+        self.assertEqual([3.0], sleeps)
+        self.assertTrue(state.get("pending_confirm"))
+        self.assertFalse(state.get("pending_retry", False))
+        self.assertFalse(state.get("checked_in", False))
+        self.assertIn("待确认", " ".join(logs))
+        self.assertNotIn("❌", " ".join(logs))
+
+    def test_recheck_delay_env_override(self):
+        module = load_functions(
+            "_checkin_recheck_delay", os=os, CHECKIN_RECHECK_DELAY=3.0)
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CHECKIN_RECHECK_DELAY": "0.25"}):
+            self.assertEqual(0.25, module["_checkin_recheck_delay"]())
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CHECKIN_RECHECK_DELAY": ""}):
+            self.assertEqual(3.0, module["_checkin_recheck_delay"]())
+
+    def test_api_retry_write_ops_do_not_retry_5xx(self):
+        class Session:
+            def __init__(self):
+                self.calls = 0
+
+            def post(self, url, **kwargs):
+                self.calls += 1
+                return FakeResponse(502, {"code": 502})
+
+        sleeps = []
+        module = load_functions(
+            "api_retry", "_api_network_backoff", os=os,
+            API_NETWORK_BACKOFF=(5.0, 15.0, 30.0),
+            time=types.SimpleNamespace(sleep=sleeps.append),
+        )
+        session = Session()
+        resp = module["api_retry"](
+            session, "POST", "https://example.test/claim", body={}, idempotent=False)
+        self.assertEqual(502, resp.status_code)
+        self.assertEqual(1, session.calls)
+        self.assertEqual([], sleeps)
+
+        session = Session()
+        resp = module["api_retry"](
+            session, "POST", "https://example.test/query", body={}, gap=1.0)
+        self.assertEqual(502, resp.status_code)
+        self.assertEqual(3, session.calls)
+        self.assertEqual([1.0, 2.0], sleeps)
+
+    def test_api_retry_network_backoff_table_and_env_override(self):
+        class Boom:
+            def post(self, url, **kwargs):
+                raise requests.ConnectionError("net down")
+
+        sleeps = []
+        module = load_functions(
+            "api_retry", "_api_network_backoff", os=os,
+            API_NETWORK_BACKOFF=(5.0, 15.0, 30.0),
+            time=types.SimpleNamespace(sleep=sleeps.append),
+        )
+        with self.assertRaises(requests.ConnectionError):
+            module["api_retry"](Boom(), "POST", "https://example.test/x", body={})
+        self.assertEqual([5.0, 15.0], sleeps)
+
+        sleeps.clear()
+        with mock.patch.dict(os.environ, {"WORKBUDDY_RETRY_BACKOFF": "0.1,0.2"}):
+            with self.assertRaises(requests.ConnectionError):
+                module["api_retry"](Boom(), "POST", "https://example.test/x", body={})
+        self.assertEqual([0.1, 0.2], sleeps)
+
+    def test_write_helpers_pass_idempotent_false(self):
+        captured = []
+
+        def api_retry(session, method, url, body=None, **kwargs):
+            captured.append((url, kwargs))
+            return FakeResponse(payload={"code": 0, "data": {}})
+
+        module = load_functions(
+            "_benefit_claim", "report_web_event",
+            api_retry=api_retry,
+            CBDOMAIN="https://example.test",
+            BASE="https://example.test",
+            derive_id=lambda uid, salt: "stable-id",
+            time=time,
+        )
+        module["_benefit_claim"](object(), "/path")
+        module["report_web_event"](
+            object(), "uid", "nick", "Library_read",
+            "https://example.test/doc", "el", "name")
+        self.assertEqual(2, len(captured))
+        self.assertTrue(all(kw.get("idempotent") is False for _, kw in captured))
+
+    def test_time_budget_env_and_exhaustion(self):
+        module = load_functions(
+            "_time_budget_seconds", "_time_budget_exhausted",
+            os=os, time=time, DEFAULT_TIME_BUDGET=480.0,
+            TIME_BUDGET_MIN_ACCOUNT=30.0,
+        )
+        with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": ""}):
+            self.assertEqual(480.0, module["_time_budget_seconds"]())
+            self.assertFalse(module["_time_budget_exhausted"](1000.0, now=1400.0))
+            self.assertTrue(module["_time_budget_exhausted"](1000.0, now=1451.0))
+        with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": "60"}):
+            self.assertEqual(60.0, module["_time_budget_seconds"]())
+            self.assertTrue(module["_time_budget_exhausted"](1000.0, now=1031.0))
+        with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": "0"}):
+            self.assertFalse(module["_time_budget_exhausted"](1000.0, now=999999.0))
+
+    def test_build_summary_notes_budget_skips(self):
+        module = load_functions(
+            "build_summary", "task_cn", "mask_phone", "_clean_num",
+            TASK_NAME_CN={}, time=time,
+        )
+        text = module["build_summary"]([
+            {"idx": 1, "note": "账号1", "done": 0, "total": 0, "rest": [],
+             "level": "?", "energy": "?", "skipped_budget": True},
+        ])
+        self.assertIn("时间预算不足", text)
+        self.assertIn("跳过 1 个账号", text)
+
+    def test_feishu_notify_signs_with_secret(self):
+        calls = []
+
+        class _Resp:
+            def json(self):
+                return {"code": 0}
+
+        class _Session:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, timeout=None, verify=None):
+                calls.append((url, json))
+                return _Resp()
+
+        class _Requests:
+            Session = _Session
+
+        module = load_functions(
+            "_feishu_notify", requests=_Requests, os=os,
+            time=types.SimpleNamespace(time=lambda: 1700000000),
+            base64=base64, hmac=hmac, hashlib=hashlib,
+        )
+        with mock.patch.dict(os.environ, {
+                "FEISHU_WEBHOOK": "hook-token", "FEISHU_SECRET": "s3cr3t"}):
+            self.assertTrue(module["_feishu_notify"]("标题", "正文"))
+        url, payload = calls[0]
+        self.assertEqual(
+            "https://open.feishu.cn/open-apis/bot/v2/hook/hook-token", url)
+        self.assertEqual("1700000000", payload["timestamp"])
+        expected = base64.b64encode(hmac.new(
+            "1700000000\ns3cr3t".encode("utf-8"),
+            digestmod=hashlib.sha256).digest()).decode("utf-8")
+        self.assertEqual(expected, payload["sign"])
+        self.assertEqual("text", payload["msg_type"])
+        self.assertIn("正文", payload["content"]["text"])
+
+        with mock.patch.dict(os.environ, {
+                "FEISHU_WEBHOOK": "hook-token", "FEISHU_SECRET": ""}):
+            self.assertTrue(module["_feishu_notify"]("标题", "正文"))
+        self.assertNotIn("timestamp", calls[1][1])
+        self.assertNotIn("sign", calls[1][1])

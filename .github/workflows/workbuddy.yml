@@ -42,6 +42,14 @@ jobs:
           restore-keys: |
             workbuddy-benefit-state-
 
+      - name: Restore sign retry state
+        uses: actions/cache@v4
+        with:
+          path: workbuddy_sign_retry.json
+          key: workbuddy-sign-retry-${{ github.run_id }}
+          restore-keys: |
+            workbuddy-sign-retry-
+
       - name: Detect account config
         id: config
         env:
@@ -72,11 +80,30 @@ jobs:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          QL_CLIENT_ID: ${{ secrets.QL_CLIENT_ID }}
+          QL_CLIENT_SECRET: ${{ secrets.QL_CLIENT_SECRET }}
+          QL_URL: ${{ secrets.QL_URL }}
+          QL_DIR: ${{ secrets.QL_DIR }}
+          QL_TOKEN: ${{ secrets.QL_TOKEN }}
           WORKBUDDY_TASKS: ${{ secrets.WORKBUDDY_TASKS }}
           WORKBUDDY_SKIP_TASKS: ${{ secrets.WORKBUDDY_SKIP_TASKS }}
           WORKBUDDY_MP_GAP: ${{ secrets.WORKBUDDY_MP_GAP }}
           WORKBUDDY_MAKEUP_MAX_PER_RUN: ${{ secrets.WORKBUDDY_MAKEUP_MAX_PER_RUN }}
+          WORKBUDDY_ACTIVITY_STATE: ${{ secrets.WORKBUDDY_ACTIVITY_STATE }}
           WORKBUDDY_ACTIVITY_CHAT_FALLBACK: ${{ secrets.WORKBUDDY_ACTIVITY_CHAT_FALLBACK }}
+          WORKBUDDY_ACTIVITY_FORCE_CHAT: ${{ secrets.WORKBUDDY_ACTIVITY_FORCE_CHAT }}
+          WORKBUDDY_SKIP_CAMPAIGN_APP: ${{ secrets.WORKBUDDY_SKIP_CAMPAIGN_APP }}
+          WORKBUDDY_CAMPAIGN_APP_CLEANUP: ${{ secrets.WORKBUDDY_CAMPAIGN_APP_CLEANUP }}
+          WORKBUDDY_BENEFIT_STATE: ${{ secrets.WORKBUDDY_BENEFIT_STATE }}
+          WORKBUDDY_SIGN_RETRY: ${{ secrets.WORKBUDDY_SIGN_RETRY }}
+          WORKBUDDY_STATE_DIR: ${{ secrets.WORKBUDDY_STATE_DIR }}
+          WORKBUDDY_TIME_BUDGET: ${{ secrets.WORKBUDDY_TIME_BUDGET }}
+          WORKBUDDY_RETRY_BACKOFF: ${{ secrets.WORKBUDDY_RETRY_BACKOFF }}
+          WORKBUDDY_CHECKIN_RECHECK_DELAY: ${{ secrets.WORKBUDDY_CHECKIN_RECHECK_DELAY }}
           WORKBUDDY_NOTIFY: ${{ secrets.WORKBUDDY_NOTIFY }}
         run: python workbuddy_daily.py
 
@@ -95,6 +122,16 @@ jobs:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          QL_CLIENT_ID: ${{ secrets.QL_CLIENT_ID }}
+          QL_CLIENT_SECRET: ${{ secrets.QL_CLIENT_SECRET }}
+          QL_URL: ${{ secrets.QL_URL }}
+          QL_DIR: ${{ secrets.QL_DIR }}
+          QL_TOKEN: ${{ secrets.QL_TOKEN }}
+          WORKBUDDY_STATE_DIR: ${{ secrets.WORKBUDDY_STATE_DIR }}
           WORKBUDDY_NOTIFY: ${{ secrets.WORKBUDDY_NOTIFY }}
         run: python workbuddy_intl_daily.py
 
@@ -111,6 +148,7 @@ jobs:
           git add -f wb_refresh_tokens.json 2>/dev/null || true
           git add -f wb_intl_tokens.json 2>/dev/null || true
           git add -f workbuddy_benefit_state.json 2>/dev/null || true
+          git add -f workbuddy_sign_retry.json 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "运行状态无变化"
           else

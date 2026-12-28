@@ -709,6 +709,26 @@ class InternationalBehaviorTests(unittest.TestCase):
         action.assert_not_called()
         self.assertEqual([("first_chat", "已跳过（--no-keepalive）")], result)
 
+    def test_claim_daily_sums_daily_and_bonus_when_credit_zero(self):
+        response = Response(200, {
+            "code": 0,
+            "data": {"credit": 0, "daily_credit": 20, "bonus_credit": 5},
+        })
+        with mock.patch.object(MODULE, "post_json", return_value=response):
+            ok, note = MODULE.claim_daily("token", "uid")
+        self.assertTrue(ok)
+        self.assertIn("+25", note)
+
+    def test_claim_daily_prefers_nonzero_credit(self):
+        response = Response(200, {
+            "code": 0,
+            "data": {"credit": 30, "daily_credit": 20, "bonus_credit": 5},
+        })
+        with mock.patch.object(MODULE, "post_json", return_value=response):
+            ok, note = MODULE.claim_daily("token", "uid")
+        self.assertTrue(ok)
+        self.assertIn("+30", note)
+
 
 if __name__ == "__main__":
     unittest.main()

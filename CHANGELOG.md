@@ -1,5 +1,29 @@
 # 更新日志
 
+## v69（2026-12-28）
+
+### 签到更稳：回执兼容、状态查询失败仍尝试、429 回查
+
+- **回执金额兼容**：`credit` 为 0 时改用 `daily_credit + bonus_credit` 相加；国际版 `claim_daily` 同步兼容
+- **已签到业务码**：在原有 `10001` 基础上新增 `1001`，同样先回读 `today_checked_in` 确认
+- **「今日已签到」文案匹配改为锚定正则**：只认开头就是「今日已签到 / 已经签到 / 已签到 / 已领取 / already」之类，避免「已签到失败」「未签到」误判
+- **状态查询失败仍尝试签到**：`_checkin_status()` 先走 `/v2/billing/meter/checkin-activity-status`，失败再回退 `/v2/billing/meter/checkin-status`；`t_sign` 里状态查询异常 / 非 2xx / 业务码非 0 时打 warning 后继续调幂等领取接口，由领取回执判定结果
+- **429「请求处理中」回查**：claim 返回 HTTP 429 + code=10001 +「请求处理中」时，等待 3 秒（`WORKBUDDY_CHECKIN_RECHECK_DELAY` 可调）后再查一次状态；已签记成功，否则记待确认（不判失败、不进补签队列）
+
+### 写操作重试策略与时间预算
+
+- `api_retry(..., idempotent=True)` 新增 `idempotent` 参数：领取/领奖/上报等写操作传 `idempotent=False`，POST 5xx 不再重复提交
+- 网络异常重试退避改为 5/15/30 秒表（`WORKBUDDY_RETRY_BACKOFF` 可覆盖，测试可 patch）
+- 新增 `WORKBUDDY_TIME_BUDGET`（默认 480 秒）：主流程每个账号开始前检查剩余时间，不够就跳过并在汇总里说明
+
+### 推送与 Actions
+
+- `_feishu_notify` 支持 `FEISHU_SECRET` 加签：payload 带 `timestamp` + `sign`（HMAC-SHA256(key=f"{timestamp}\n{secret}", msg="") → base64）
+- `.github/workflows/workbuddy.yml` 补齐 README 中列出的 Secrets 透传（Telegram / 飞书 / 青龙 / 活跃与状态相关变量等），新增 `workbuddy_sign_retry.json` 的缓存与私有仓库持久化
+- 回归测试：新增 17 个用例；`pytest` 285 passed
+- 脚本版本 v3.63
+
+
 ## v68（2026-12-27）
 
 - **#76 修 `_travel_observe` 误判**：`buddy_visible` 只是 PC 端「显示 Buddy」的显示偏好，不再当成「无 Buddy」；只按 `has_buddy` 判断。没开过 PC 显示的账号，旅行领奖 / 派出 / 盲盒不再被整段跳过

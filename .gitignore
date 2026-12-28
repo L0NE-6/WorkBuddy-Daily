@@ -13,6 +13,8 @@ wb_intl_tokens.json.lock
 workbuddy_activity_state.json
 workbuddy_benefit_state.json
 workbuddy_benefit_state.json.tmp
+workbuddy_sign_retry.json
+workbuddy_sign_retry.json.tmp-*
 *.log
 __pycache__/
 *.pyc
