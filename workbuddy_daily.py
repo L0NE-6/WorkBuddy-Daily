@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.63
+🌱 WorkBuddy Daily - 全能签到脚本 v3.64
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -283,6 +283,7 @@ TASK_NAME_CN = {
     "Sequential_Tasks_6": "小程序对话10次",
     "Sequential_Tasks_7": "PC灵感功能",
     "school_season": "校园日活动",
+    "annual_report": "年度报告活动",
 }
 
 MP_TASK_CODES = {
@@ -1612,7 +1613,10 @@ _BUDDY_APP_DYNAMIC_CODES = set()
 
 def _is_growth_task_code(code):
     code = str(code or "")
-    return (code in TASK_NAME_CN or code.startswith("expert_use_")
+    # annual_report 是活动页隐藏任务（/portal/activity/tasks 口径，不在成长中心快照里），
+    # 不参与成长任务汇总与快照门控
+    return ((code in TASK_NAME_CN and code != "annual_report")
+            or code.startswith("expert_use_")
             or code in _BUDDY_APP_DYNAMIC_CODES)
 
 
@@ -5752,6 +5756,173 @@ def t_campaigns(s, uid, nick, log):
     return gained
 
 
+# ---- 2026 年度报告活动（www.workbuddy.cn/portal/activity/*，活动期 2026-12-28 ~ 2027-01-12）----
+# 实测（2026-12-29）：POST /tasks/report 传 event_code=annual_report_completed 会把隐藏任务
+# annual_report 置为 completed 且自动 claimed，抽奖次数 +1（每账号仅一次）；
+# 写接口不校验 X-Device-Token，但需带 X-Domain / X-Product / X-Client-Platform。
+ANNUAL_REPORT_CAMPAIGN = "campaign_annual_2026"
+ANNUAL_REPORT_TASK = "annual_report"
+ANNUAL_REPORT_RETRY_GAP = 2.0
+ANNUAL_REPORT_HEADERS = {
+    "X-Domain": "www.workbuddy.cn",
+    "X-Product": "WorkBuddy",
+    "X-Client-Platform": "mobile",
+}
+
+
+def _annual_report_req(s, method, path, body=None, retries=2):
+    """年度报告活动接口调用（BASE + /portal/activity/...）；返回 (HTTP 状态, JSON 字典)。"""
+    url = BASE + "/portal/activity" + path
+    try:
+        r = api_retry(s, method, url, body=body, retries=retries,
+                      idempotent=(method == "GET"), headers=ANNUAL_REPORT_HEADERS)
+    except Exception as exc:
+        return 0, {"_error": str(exc)[:120]}
+    try:
+        payload = r.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return int(getattr(r, "status_code", 0) or 0), payload
+
+
+def t_annual_report(s, uid, nick, log):
+    """2026 年度报告活动：上报看完报告 → 隐藏任务自动完成+领奖 → 抽奖 1 次。
+
+    幂等：先读 /tasks，annual_report 已 completed/claimed 时不再上报，只检查余额并补抽；
+    协议未同意先 POST /agreement（写接口返回 12330/12352 时补同意后重试一次）；
+    抽奖用 client_token 作幂等键，12337/12338 重试一次，12332（次数不足）记失败不抛异常。
+    """
+    camp = ANNUAL_REPORT_CAMPAIGN
+    q = "?activity_code=" + camp
+
+    def agree():
+        st, payload = _annual_report_req(
+            s, "POST", "/agreement", {"activity_code": camp})
+        if st == 200 and payload.get("code") in (0, None):
+            log("   📅年度报告活动: 已同意活动协议")
+            return True
+        log("   ⚠️年度报告活动: 同意协议失败（HTTP %s code=%s）"
+            % (st, payload.get("code")))
+        return False
+
+    # 1) 任务状态：已完成的账号不重复上报（重复上报不加次数）
+    st, tp = _annual_report_req(s, "GET", "/tasks" + q)
+    if st in (401, 403):
+        log("   ⚠️年度报告活动: 任务查询被拒（HTTP %s），跳过" % st)
+        return None
+    row = {}
+    if st == 200 and tp.get("code") in (0, None):
+        for item in ((tp.get("data") or {}).get("progress") or []):
+            if isinstance(item, dict) and item.get("task_code") == ANNUAL_REPORT_TASK:
+                row = item
+                break
+    else:
+        log("   ⚠️年度报告活动: 读取任务状态失败（HTTP %s code=%s），仍尝试上报"
+            % (st, tp.get("code")))
+
+    if row.get("completed_at") or row.get("claimed_at"):
+        log("   📅年度报告活动: annual_report 已完成%s，跳过上报"
+            % ("并领奖" if row.get("claimed_at") else ""))
+    else:
+        # 2) 协议状态：未同意先补同意（/tasks/report 返回 12330/12352 时再补一次）
+        st, ag = _annual_report_req(s, "GET", "/agreement/status" + q)
+        agreed = False
+        if st == 200 and ag.get("code") in (0, None):
+            agreed = bool((ag.get("data") or {}).get("agreed"))
+        if not agreed:
+            if not agree():
+                return None
+        # 3) 上报「看完年度报告」：服务端自动完成并领取隐藏任务 annual_report
+        body = {"event_id": str(uuid.uuid4()), "event_code": "annual_report_completed",
+                "data": {}, "activity_code": camp}
+        st, rp = _annual_report_req(s, "POST", "/tasks/report", body)
+        code = rp.get("code")
+        if code in (12330, 12352):
+            if agree():
+                st, rp = _annual_report_req(s, "POST", "/tasks/report", body)
+                code = rp.get("code")
+        if st == 200 and code in (0, None):
+            log("   📅年度报告活动: 已上报看完年度报告（隐藏任务自动完成并领奖）")
+        elif code == 12331:
+            log("   ⏭️年度报告活动: 活动已结束（12331）")
+            return None
+        elif code in (12334, 12354):
+            log("   ⚠️年度报告活动: 无权限（code=%s）" % code)
+            return None
+        elif code in (12330, 12352):
+            log("   ⚠️年度报告活动: 协议未同意（code=%s），补同意后仍被拒" % code)
+            return None
+        else:
+            log("   ⚠️年度报告活动: 上报失败（HTTP %s code=%s %s）"
+                % (st, code, str(rp.get("msg") or rp.get("message") or "")[:60]))
+
+    # 4) 抽奖次数：有余额才抽（余额来自本任务 +1 或其它任务）
+    st, pf = _annual_report_req(s, "GET", "/lottery/profile" + q)
+    if st in (401, 403):
+        log("   ⚠️年度报告活动: 读取抽奖次数被拒（HTTP %s），跳过抽奖" % st)
+        return None
+    if not (st == 200 and pf.get("code") in (0, None)):
+        if pf.get("code") == 12331:
+            log("   ⏭️年度报告抽奖: 活动已结束（12331）")
+        else:
+            log("   ⚠️年度报告活动: 读取抽奖次数失败（HTTP %s code=%s）"
+                % (st, pf.get("code")))
+        return None
+    try:
+        balance = int((((pf.get("data") or {}).get("chances") or {}).get("balance")) or 0)
+    except (TypeError, ValueError):
+        balance = 0
+    if balance <= 0:
+        log("   🎰年度报告抽奖: 无次数（balance=0）")
+        return None
+
+    # 5) 抽奖：client_token 幂等；12337/12338 重试一次（同一 token）
+    draw_body = {"client_token": str(uuid.uuid4()), "activity_code": camp}
+    agree_retry = True
+    busy_retry = True
+    while True:
+        st, dr = _annual_report_req(s, "POST", "/lottery/wheel/draw", draw_body)
+        code = dr.get("code")
+        if st == 200 and code in (0, None):
+            dd = dr.get("data") or {}
+            prize = str(dd.get("prize_name") or dd.get("prize_code") or "未知奖品")
+            bits = []
+            if dd.get("credit_amount"):
+                bits.append("+%s 积分" % dd.get("credit_amount"))
+            if dd.get("balance_after") is not None:
+                bits.append("剩余 %s 次" % dd.get("balance_after"))
+            log("   🎰年度报告抽奖: 中奖「%s」%s"
+                % (prize, ("（%s）" % "，".join(bits)) if bits else ""))
+            return prize
+        if code in (12330, 12352) and agree_retry:
+            agree_retry = False
+            if agree():
+                continue
+            log("   ⚠️年度报告抽奖: 协议未同意（code=%s）" % code)
+            return None
+        if code in (12337, 12338) and busy_retry:
+            busy_retry = False
+            log("   ⏳年度报告抽奖: 服务端限流/繁忙（code=%s），重试一次" % code)
+            time.sleep(ANNUAL_REPORT_RETRY_GAP)
+            continue
+        if code == 12332:
+            log("   🎰年度报告抽奖: 抽奖失败（次数不足 code=12332）")
+        elif code == 12333:
+            log("   🎰年度报告抽奖: 抽奖失败（已领取 code=12333）")
+        elif code == 12331:
+            log("   ⏭️年度报告抽奖: 活动已结束（12331）")
+        elif code in (12334, 12354):
+            log("   ⚠️年度报告抽奖: 无权限（code=%s）" % code)
+        elif code in (12337, 12338):
+            log("   ⏳年度报告抽奖: 重试后仍限流/繁忙（code=%s），下轮再试" % code)
+        else:
+            log("   ⚠️年度报告抽奖: 失败（HTTP %s code=%s %s）"
+                % (st, code, str(dr.get("msg") or dr.get("message") or "")[:60]))
+        return None
+
+
 MP_EXPERT_CATEGORY = "16-BackToSchool"
 MP_EXPERT_FALLBACK = {"WorkspaceBuilder": {"id": "WorkspaceBuilder", "name": "工作台搭建师"}}
 
@@ -7054,6 +7225,7 @@ def run_account(idx, acc, do_desktop):
     _run("使用5个模板", ["template_5"], lambda: t_template_5(s, uid, nick, log))
     _run("小程序活动任务", sorted(CAMPAIGN_TASK_CODES),
          lambda: t_campaigns(s, uid, nick, log))
+    _run("年度报告活动", ["annual_report"], lambda: t_annual_report(s, uid, nick, log))
     _run("GLM-5.2/和AI聊天5次", ["Model_chat_GLM5.2", "chat_5"], lambda: t_glm52(s, uid, nick, log))
     _run("夜猫子", ["black_cat"], lambda: t_black_cat(s, uid, nick, log))
     _run("腾讯轻量云专家", ["Expert_lighthouse"], lambda: t_lighthouse(s, uid, nick, log))

@@ -4755,3 +4755,190 @@ class CheckinCompatAndRetryTests(unittest.TestCase):
             self.assertTrue(module["_feishu_notify"]("标题", "正文"))
         self.assertNotIn("timestamp", calls[1][1])
         self.assertNotIn("sign", calls[1][1])
+
+
+class AnnualReportTaskTests(unittest.TestCase):
+    """2026 年度报告活动：上报 annual_report_completed → 自动领奖 → 抽奖 1 次。"""
+
+    def _module(self):
+        return load_functions(
+            "t_annual_report", "_annual_report_req", "api_retry",
+            BASE="https://www.workbuddy.cn",
+            ANNUAL_REPORT_CAMPAIGN=assignment_value("ANNUAL_REPORT_CAMPAIGN"),
+            ANNUAL_REPORT_TASK=assignment_value("ANNUAL_REPORT_TASK"),
+            ANNUAL_REPORT_RETRY_GAP=0,
+            ANNUAL_REPORT_HEADERS=assignment_value("ANNUAL_REPORT_HEADERS"),
+            uuid=uuid,
+            time=types.SimpleNamespace(sleep=lambda _seconds: None),
+        )
+
+    def _run(self, responses):
+        session = FakeSession([FakeResponse(st, payload) for st, payload in responses])
+        logs = []
+        prize = self._module()["t_annual_report"](
+            session, "uid", "nick", logs.append)
+        return session, logs, prize
+
+    def _path(self, url):
+        return url.split("?")[0].split("www.workbuddy.cn", 1)[1]
+
+    def test_normal_flow_reports_and_draws_once(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            (200, {"code": 0, "data": {
+                "prize_name": "88 积分", "credit_amount": 88, "balance_after": 0}}),
+        ])
+        self.assertEqual("88 积分", prize)
+        self.assertEqual([
+            ("GET", "/portal/activity/tasks"),
+            ("GET", "/portal/activity/agreement/status"),
+            ("POST", "/portal/activity/tasks/report"),
+            ("GET", "/portal/activity/lottery/profile"),
+            ("POST", "/portal/activity/lottery/wheel/draw"),
+        ], [(method, self._path(url)) for method, url, _kw in session.calls])
+
+        report_body = session.calls[2][2]["json"]
+        self.assertEqual("annual_report_completed", report_body["event_code"])
+        self.assertEqual({}, report_body["data"])
+        self.assertEqual("campaign_annual_2026",
+                         report_body["activity_code"])
+        uuid.UUID(report_body["event_id"])
+        draw_body = session.calls[4][2]["json"]
+        uuid.UUID(draw_body["client_token"])
+        self.assertEqual("campaign_annual_2026",
+                         draw_body["activity_code"])
+        for method, url, kw in session.calls:
+            if method == "GET":
+                self.assertIn("activity_code=campaign_annual_2026", url)
+            self.assertEqual("www.workbuddy.cn", kw["headers"]["X-Domain"])
+            self.assertEqual("WorkBuddy", kw["headers"]["X-Product"])
+            self.assertEqual("mobile", kw["headers"]["X-Client-Platform"])
+        self.assertTrue(any("88 积分" in line for line in logs))
+        self.assertTrue(any("+88 积分" in line for line in logs))
+
+    def test_completed_task_skips_report(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": [
+                {"task_code": "annual_report", "progress": 1,
+                 "completed_at": "2026-12-29T12:43:53+08:00",
+                 "claimed_at": "2026-12-29T12:43:53+08:00"}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        self.assertIsNone(prize)
+        self.assertEqual(["GET", "GET"], [m for m, _u, _kw in session.calls])
+        self.assertFalse(any("/tasks/report" in url
+                             for _m, url, _kw in session.calls))
+        self.assertFalse(any("/lottery/wheel/draw" in url
+                             for _m, url, _kw in session.calls))
+        self.assertTrue(any("已完成" in line for line in logs))
+        self.assertTrue(any("无次数" in line for line in logs))
+
+    def test_not_agreed_posts_agreement_before_report(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": False}}),
+            (200, {"code": 0, "data": {"ok": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            (200, {"code": 0, "data": {
+                "prize_name": "88 积分", "credit_amount": 88, "balance_after": 0}}),
+        ])
+        paths = [self._path(url) for _m, url, _kw in session.calls]
+        agree_path = "/portal/activity/agreement"
+        report_path = "/portal/activity/tasks/report"
+        self.assertIn(agree_path, paths)
+        self.assertLess(paths.index(agree_path), paths.index(report_path))
+        agree_body = session.calls[2][2]["json"]
+        self.assertEqual({"activity_code": "campaign_annual_2026"},
+                         agree_body)
+        self.assertEqual("88 积分", prize)
+
+    def test_report_12330_auto_agrees_and_retries(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": True}}),
+            (200, {"code": 12330, "msg": "not agreed"}),
+            (200, {"code": 0, "data": {"ok": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        report_idx = [i for i, (_m, url, _kw) in enumerate(session.calls)
+                      if "/tasks/report" in url]
+        self.assertEqual(2, len(report_idx))
+        reports = [session.calls[i][2]["json"] for i in report_idx]
+        self.assertEqual(reports[0]["event_id"], reports[1]["event_id"])
+        agree_idx = next(i for i, (_m, url, _kw) in enumerate(session.calls)
+                         if url.endswith("/agreement"))
+        self.assertLess(report_idx[0], agree_idx)
+        self.assertLess(agree_idx, report_idx[1])
+        self.assertTrue(any("已上报看完年度报告" in line for line in logs))
+
+    def test_zero_balance_does_not_draw(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        self.assertIsNone(prize)
+        self.assertFalse(any("/lottery/wheel/draw" in url
+                             for _m, url, _kw in session.calls))
+        self.assertTrue(any("无次数" in line for line in logs))
+
+    def test_draw_12332_is_logged_not_raised(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            (442, {"code": 12332, "message": "insufficient chance"}),
+        ])
+        self.assertIsNone(prize)
+        self.assertTrue(any("12332" in line for line in logs))
+
+    def test_draw_12337_retries_once_with_same_client_token(self):
+        session, logs, prize = self._run([
+            (200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            (200, {"code": 0, "data": {"agreed": True}}),
+            (200, {"code": 0, "data": {"tasks": [
+                {"task_code": "annual_report", "completed": True}]}}),
+            (200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            (200, {"code": 12337, "message": "rate_limited"}),
+            (200, {"code": 0, "data": {
+                "prize_name": "88 积分", "credit_amount": 88, "balance_after": 0}}),
+        ])
+        draws = [kw["json"] for _m, url, kw in session.calls
+                 if "/lottery/wheel/draw" in url]
+        self.assertEqual(2, len(draws))
+        self.assertEqual(draws[0]["client_token"], draws[1]["client_token"])
+        self.assertEqual("88 积分", prize)
+
+    def test_dispatch_runs_when_snapshot_has_no_growth_task(self):
+        ran = []
+        module = load_functions(
+            "_is_growth_task_code", "_task_snapshot_skip_reason",
+            "_task_snapshot_group_skip_reason", "_run_cloud_task",
+            TASK_NAME_CN=assignment_value("TASK_NAME_CN"),
+            _BUDDY_APP_DYNAMIC_CODES=set(),
+            want=lambda *codes: True,
+            REPORT_GAP=0,
+            time=types.SimpleNamespace(sleep=lambda _seconds: None),
+        )
+        snapshot = {"have": set(), "done": set(), "ready": set(),
+                    "locked": {}, "actionable": set(), "rows": {},
+                    "complete": True}
+        module["_run_cloud_task"](
+            "年度报告活动", ["annual_report"], lambda: ran.append("ok"),
+            lambda _message: None, snapshot=snapshot)
+        self.assertEqual(["ok"], ran)
+        self.assertFalse(module["_is_growth_task_code"]("annual_report"))
+        self.assertEqual("年度报告活动",
+                         assignment_value("TASK_NAME_CN")["annual_report"])

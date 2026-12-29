@@ -1,5 +1,22 @@
 # 更新日志
 
+## v70（2026-12-29）
+
+### 新增：2026 年度报告活动任务（`annual_report`）
+
+- 新增 `t_annual_report`：对接 `campaign_annual_2026` 活动（`www.workbuddy.cn/portal/activity/*`，活动期 2026-12-28 ~ 2027-01-12）
+  - 先读 `/portal/activity/tasks`：`annual_report` 已 completed/claimed 时不再上报（幂等），只检查抽奖余额并补抽
+  - 协议未同意先 `POST /agreement`；`/tasks/report` 返回 `12330/12352` 时自动补同意并重试一次
+  - `POST /tasks/report`（`event_code=annual_report_completed` + UUID `event_id`）触发隐藏任务自动完成并领奖，抽奖次数 +1
+  - 读 `/lottery/profile` 的 `chances.balance`，有次数才 `POST /lottery/wheel/draw`（UUID `client_token` 幂等），打印奖品名 / 积分 / 剩余次数
+  - 抽奖 `12337/12338` 重试一次（同一 `client_token`）；`12332` 次数不足、`12333` 已领取、`12331` 活动结束、`12334/12354` 无权限均记日志不抛异常
+  - 请求头补齐 `X-Domain` / `X-Product` / `X-Client-Platform`；该活动写接口不校验 `X-Device-Token`
+- 主流程云端任务调度新增「年度报告活动」步骤；`TASK_NAME_CN` 新增 `annual_report: 年度报告活动`；`_is_growth_task_code` 不把活动页隐藏任务算进成长中心快照门控
+- 任务过滤支持 `annual_report`：`WORKBUDDY_TASKS=annual_report` / `WORKBUDDY_SKIP_TASKS=annual_report`
+- 回归测试：新增 8 个用例；`pytest` 293 passed
+- 脚本版本 v3.64
+
+
 ## v69（2026-12-28）
 
 ### 签到更稳：回执兼容、状态查询失败仍尝试、429 回查
