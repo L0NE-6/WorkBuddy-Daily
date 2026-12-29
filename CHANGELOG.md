@@ -1,5 +1,22 @@
 # 更新日志
 
+## v71（2026-12-29）
+
+### 新增：活动中心（通用活动任务 + 活动码自动发现 + 通用抽奖）
+
+- 新增 `t_campaign_center`：通用活动任务处理（`/portal/activity/*`）
+  - 活动码来源 = 内置 [`campaign_annual_2026`, `campaign_202612`] + `WORKBUDDY_CAMPAIGN_CODES`（逗号/空格分隔）+ 官方 banner 自动发现（`GET /v2/activity/workbuddy/banner` → `data.activity_id` 与 `action.url` / `fallback_url` 里的 `activity_code=`；非 0 业务码 / 异常容错返回空）
+  - 先读 `GET /portal/activity/config?activity_code=<code>`，`in_period=false` 直接跳过
+  - 读 `GET /portal/activity/tasks?activity_code=<code>`：`completed_at` 有值（或 `progress >= target_count`）且 `claimed_at` 为空 → `POST .../tasks/<task>/claim`；`need_view` 且 `viewed_at` 为空 → `POST .../tasks/<task>/viewed`（仅打点，不算完成）
+  - 付费/会员类任务（`claim_mode=auto`、`mutex_group=paid_once`、标题含 开通/升级/加购/付费/购买/续费/会员）只读跳过，不调 claim
+  - 领奖错误码 `12304/12333/12331/12330/12352` 与 HTTP 410 均记日志容错，不抛异常
+  - 抽奖复用 `_campaign_lottery_draw`（与年度报告同一套）：`/lottery/profile` 的 `chances.balance > 0` 才 `POST /lottery/wheel/draw`（UUID `client_token` 幂等）；`12337/12338` 重试一次、`12330/12352` 补同意协议后重试
+- 主流程新增「活动中心任务」步骤（`campaign_center`）；`annual_report` 步骤保留，`WORKBUDDY_TASKS=annual_report` / `WORKBUDDY_SKIP_TASKS=annual_report` 过滤行为不变
+- `TASK_NAME_CN` 新增 `wb_finder_follow: 关注公众号与视频号`（需人工，不自动完成）
+- 回归测试：新增 6 个用例（通用 claim/viewed/付费跳过、in_period=false 跳过、banner 解析与 12302 容错、`WORKBUDDY_CAMPAIGN_CODES`、抽奖复用、领奖错误码容错）；`pytest` 299 passed
+- 脚本版本 v3.65
+
+
 ## v70（2026-12-29）
 
 ### 新增：2026 年度报告活动任务（`annual_report`）

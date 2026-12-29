@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.64
+🌱 WorkBuddy Daily - 全能签到脚本 v3.65
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -51,6 +51,8 @@
    WORKBUDDY_REFRESH_TOKEN   【必填】多账号刷新令牌，换行分隔
    WORKBUDDY_TASKS           【可选】白名单：只跑列出的子任务（逗号/空格分隔）
    WORKBUDDY_SKIP_TASKS      【可选】黑名单：跳过列出的子任务
+   WORKBUDDY_CAMPAIGN_CODES  【可选】额外活动码（逗号/空格分隔）；
+                             与内置活动码、官方 banner 自动发现结果合并去重
      别名：checkin 签到 / travel 旅行 / lottery 抽奖 / redeem 连登兑换 / gift 礼包补偿
            makeup 补签 / badges 徽章 / blindbox 盲盒 / buddy_info Buddy信息 / desktop 桌面
      例：只想每天做签到+旅行 → WORKBUDDY_TASKS=checkin,travel（其余任务以后想做时再放开）
@@ -275,6 +277,7 @@ TASK_NAME_CN = {
     "expert_use_shangjia_xuanchuan": "商家宣传页与海报设计师",
     "expert_use_bowangwang": "直播电商教练",
     "wb_wechat_oa_subscribe_task": "关注公众号",
+    "wb_finder_follow": "关注公众号与视频号",
     "Sequential_Tasks_1": "小程序对话",
     "Sequential_Tasks_2": "小程序专家对话",
     "Sequential_Tasks_3": "小程序对话5次",
@@ -5769,6 +5772,10 @@ ANNUAL_REPORT_HEADERS = {
     "X-Client-Platform": "mobile",
 }
 
+# ---- 活动中心（通用活动任务 / 领奖 / 抽奖）----
+CAMPAIGN_CENTER_DEFAULT_CODES = ("campaign_annual_2026", "campaign_202612")
+CAMPAIGN_PAID_TITLE_HINTS = ("开通", "升级", "加购", "付费", "购买", "续费", "会员")
+
 
 def _annual_report_req(s, method, path, body=None, retries=2):
     """年度报告活动接口调用（BASE + /portal/activity/...）；返回 (HTTP 状态, JSON 字典)。"""
@@ -5787,25 +5794,188 @@ def _annual_report_req(s, method, path, body=None, retries=2):
     return int(getattr(r, "status_code", 0) or 0), payload
 
 
+def _campaign_banner_codes(s):
+    """从官方横幅自动发现活动码；非 0 业务码 / 异常 / 无数据一律返回空列表。"""
+    try:
+        r = s.get(BASE + "/v2/activity/workbuddy/banner", timeout=20,
+                  verify=False, headers={"X-Client-Platform": "miniprogram"})
+        if int(getattr(r, "status_code", 200) or 0) != 200:
+            return []
+        payload = r.json()
+    except Exception:
+        return []
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        return []
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return []
+    codes = []
+
+    def add(value):
+        value = str(value or "").strip()
+        if _campaign_code_ok(value) and value not in codes:
+            codes.append(value)
+
+    add(data.get("activity_id"))
+    action = data.get("action")
+    if isinstance(action, dict):
+        for key in ("url", "fallback_url"):
+            link = action.get(key)
+            if not isinstance(link, str) or "activity_code=" not in link:
+                continue
+            try:
+                qs = parse_qs(urlparse(link).query)
+            except Exception:
+                continue
+            for value in qs.get("activity_code") or []:
+                add(value)
+    return codes
+
+
+def _campaign_code_ok(value):
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(value or "").strip()))
+
+
+def _campaign_codes(s):
+    """活动码来源：内置 + WORKBUDDY_CAMPAIGN_CODES + banner 自动发现，去重保序。"""
+    codes = []
+
+    def add(value):
+        value = str(value or "").strip()
+        if _campaign_code_ok(value) and value not in codes:
+            codes.append(value)
+
+    for code in CAMPAIGN_CENTER_DEFAULT_CODES:
+        add(code)
+    raw = (os.environ.get("WORKBUDDY_CAMPAIGN_CODES") or "").strip()
+    for item in re.split(r"[,\s]+", raw):
+        add(item)
+    for code in _campaign_banner_codes(s):
+        add(code)
+    return codes
+
+
+def _campaign_in_period(payload):
+    """从 /portal/activity/config 响应读 in_period（兼容 data.config 与扁平 data）；缺失返回 None。"""
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    cfg = data.get("config") if isinstance(data.get("config"), dict) else data
+    if "in_period" not in cfg:
+        return None
+    return bool(cfg.get("in_period"))
+
+
+def _campaign_task_is_paid(task):
+    """付费/会员类活动任务（claim_mode=auto 或标题明显是开通/升级/加购）：只读跳过。"""
+    if not isinstance(task, dict):
+        return True
+    if str(task.get("claim_mode") or "").strip().lower() == "auto":
+        return True
+    if str(task.get("mutex_group") or "").strip().lower() == "paid_once":
+        return True
+    title = str(task.get("title") or "")
+    return any(hint in title for hint in CAMPAIGN_PAID_TITLE_HINTS)
+
+
+def _campaign_agree(s, camp, log, label="活动"):
+    """同意活动协议（写接口返回 12330/12352 时补同意后重试）。"""
+    st, payload = _annual_report_req(
+        s, "POST", "/agreement", {"activity_code": camp})
+    if st == 200 and payload.get("code") in (0, None):
+        log("   📅%s: 已同意活动协议" % label)
+        return True
+    log("   ⚠️%s: 同意协议失败（HTTP %s code=%s）"
+        % (label, st, payload.get("code")))
+    return False
+
+
+def _campaign_lottery_draw(s, camp, log, label="年度报告", agree_label=None):
+    """通用活动抽奖：读 /lottery/profile → balance>0 → /lottery/wheel/draw。
+
+    client_token 作幂等键；12330/12352 补同意重试一次；12337/12338 重试一次（同一 token）；
+    12332 次数不足、12333 已领取、12331 活动结束、12334/12354 无权限均记日志不抛异常。
+    返回中奖奖品名，未抽/失败返回 None。年度报告与活动中心共用这一套逻辑。
+    """
+    q = "?activity_code=" + camp
+    st, pf = _annual_report_req(s, "GET", "/lottery/profile" + q)
+    if st in (401, 403):
+        log("   ⚠️%s: 读取抽奖次数被拒（HTTP %s），跳过抽奖" % (label, st))
+        return None
+    if not (st == 200 and pf.get("code") in (0, None)):
+        if pf.get("code") == 12331:
+            log("   ⏭️%s抽奖: 活动已结束（12331）" % label)
+        else:
+            log("   ⚠️%s: 读取抽奖次数失败（HTTP %s code=%s）"
+                % (label, st, pf.get("code")))
+        return None
+    try:
+        balance = int((((pf.get("data") or {}).get("chances") or {}).get("balance")) or 0)
+    except (TypeError, ValueError):
+        balance = 0
+    if balance <= 0:
+        log("   🎰%s抽奖: 无次数（balance=0）" % label)
+        return None
+
+    draw_body = {"client_token": str(uuid.uuid4()), "activity_code": camp}
+    agree_retry = True
+    busy_retry = True
+    while True:
+        st, dr = _annual_report_req(s, "POST", "/lottery/wheel/draw", draw_body)
+        code = dr.get("code")
+        if st == 200 and code in (0, None):
+            dd = dr.get("data") or {}
+            prize = str(dd.get("prize_name") or dd.get("prize_code") or "未知奖品")
+            bits = []
+            if dd.get("credit_amount"):
+                bits.append("+%s 积分" % dd.get("credit_amount"))
+            if dd.get("balance_after") is not None:
+                bits.append("剩余 %s 次" % dd.get("balance_after"))
+            log("   🎰%s抽奖: 中奖「%s」%s"
+                % (label, prize, ("（%s）" % "，".join(bits)) if bits else ""))
+            return prize
+        if code in (12330, 12352) and agree_retry:
+            agree_retry = False
+            if _campaign_agree(s, camp, log, agree_label or (label + "活动")):
+                continue
+            log("   ⚠️%s抽奖: 协议未同意（code=%s）" % (label, code))
+            return None
+        if code in (12337, 12338) and busy_retry:
+            busy_retry = False
+            log("   ⏳%s抽奖: 服务端限流/繁忙（code=%s），重试一次" % (label, code))
+            time.sleep(ANNUAL_REPORT_RETRY_GAP)
+            continue
+        if code == 12332:
+            log("   🎰%s抽奖: 抽奖失败（次数不足 code=12332）" % label)
+        elif code == 12333:
+            log("   🎰%s抽奖: 抽奖失败（已领取 code=12333）" % label)
+        elif code == 12331:
+            log("   ⏭️%s抽奖: 活动已结束（12331）" % label)
+        elif code in (12334, 12354):
+            log("   ⚠️%s抽奖: 无权限（code=%s）" % (label, code))
+        elif code in (12337, 12338):
+            log("   ⏳%s抽奖: 重试后仍限流/繁忙（code=%s），下轮再试" % (label, code))
+        else:
+            log("   ⚠️%s抽奖: 失败（HTTP %s code=%s %s）"
+                % (label, st, code, str(dr.get("msg") or dr.get("message") or "")[:60]))
+        return None
+
+
 def t_annual_report(s, uid, nick, log):
     """2026 年度报告活动：上报看完报告 → 隐藏任务自动完成+领奖 → 抽奖 1 次。
 
     幂等：先读 /tasks，annual_report 已 completed/claimed 时不再上报，只检查余额并补抽；
     协议未同意先 POST /agreement（写接口返回 12330/12352 时补同意后重试一次）；
     抽奖用 client_token 作幂等键，12337/12338 重试一次，12332（次数不足）记失败不抛异常。
+    抽奖逻辑与活动中心共用 _campaign_lottery_draw。
     """
     camp = ANNUAL_REPORT_CAMPAIGN
     q = "?activity_code=" + camp
 
     def agree():
-        st, payload = _annual_report_req(
-            s, "POST", "/agreement", {"activity_code": camp})
-        if st == 200 and payload.get("code") in (0, None):
-            log("   📅年度报告活动: 已同意活动协议")
-            return True
-        log("   ⚠️年度报告活动: 同意协议失败（HTTP %s code=%s）"
-            % (st, payload.get("code")))
-        return False
+        return _campaign_agree(s, camp, log, "年度报告活动")
 
     # 1) 任务状态：已完成的账号不重复上报（重复上报不加次数）
     st, tp = _annual_report_req(s, "GET", "/tasks" + q)
@@ -5859,68 +6029,110 @@ def t_annual_report(s, uid, nick, log):
                 % (st, code, str(rp.get("msg") or rp.get("message") or "")[:60]))
 
     # 4) 抽奖次数：有余额才抽（余额来自本任务 +1 或其它任务）
-    st, pf = _annual_report_req(s, "GET", "/lottery/profile" + q)
-    if st in (401, 403):
-        log("   ⚠️年度报告活动: 读取抽奖次数被拒（HTTP %s），跳过抽奖" % st)
-        return None
-    if not (st == 200 and pf.get("code") in (0, None)):
-        if pf.get("code") == 12331:
-            log("   ⏭️年度报告抽奖: 活动已结束（12331）")
-        else:
-            log("   ⚠️年度报告活动: 读取抽奖次数失败（HTTP %s code=%s）"
-                % (st, pf.get("code")))
-        return None
-    try:
-        balance = int((((pf.get("data") or {}).get("chances") or {}).get("balance")) or 0)
-    except (TypeError, ValueError):
-        balance = 0
-    if balance <= 0:
-        log("   🎰年度报告抽奖: 无次数（balance=0）")
-        return None
+    return _campaign_lottery_draw(s, camp, log, "年度报告", "年度报告活动")
 
-    # 5) 抽奖：client_token 幂等；12337/12338 重试一次（同一 token）
-    draw_body = {"client_token": str(uuid.uuid4()), "activity_code": camp}
-    agree_retry = True
-    busy_retry = True
-    while True:
-        st, dr = _annual_report_req(s, "POST", "/lottery/wheel/draw", draw_body)
-        code = dr.get("code")
-        if st == 200 and code in (0, None):
-            dd = dr.get("data") or {}
-            prize = str(dd.get("prize_name") or dd.get("prize_code") or "未知奖品")
-            bits = []
-            if dd.get("credit_amount"):
-                bits.append("+%s 积分" % dd.get("credit_amount"))
-            if dd.get("balance_after") is not None:
-                bits.append("剩余 %s 次" % dd.get("balance_after"))
-            log("   🎰年度报告抽奖: 中奖「%s」%s"
-                % (prize, ("（%s）" % "，".join(bits)) if bits else ""))
-            return prize
-        if code in (12330, 12352) and agree_retry:
-            agree_retry = False
-            if agree():
-                continue
-            log("   ⚠️年度报告抽奖: 协议未同意（code=%s）" % code)
-            return None
-        if code in (12337, 12338) and busy_retry:
-            busy_retry = False
-            log("   ⏳年度报告抽奖: 服务端限流/繁忙（code=%s），重试一次" % code)
-            time.sleep(ANNUAL_REPORT_RETRY_GAP)
-            continue
-        if code == 12332:
-            log("   🎰年度报告抽奖: 抽奖失败（次数不足 code=12332）")
-        elif code == 12333:
-            log("   🎰年度报告抽奖: 抽奖失败（已领取 code=12333）")
-        elif code == 12331:
-            log("   ⏭️年度报告抽奖: 活动已结束（12331）")
-        elif code in (12334, 12354):
-            log("   ⚠️年度报告抽奖: 无权限（code=%s）" % code)
-        elif code in (12337, 12338):
-            log("   ⏳年度报告抽奖: 重试后仍限流/繁忙（code=%s），下轮再试" % code)
-        else:
-            log("   ⚠️年度报告抽奖: 失败（HTTP %s code=%s %s）"
-                % (st, code, str(dr.get("msg") or dr.get("message") or "")[:60]))
+
+def t_campaign_center(s, uid, nick, log):
+    """活动中心：通用活动任务（已完成未领 → claim；need_view → viewed）+ 每活动抽奖。
+
+    活动码来自内置列表、WORKBUDDY_CAMPAIGN_CODES 与官方 banner 自动发现；
+    /config 的 in_period=false 直接跳过；付费/会员类任务只读跳过，不调 claim；
+    need_view 且未 viewed 的任务只打点 viewed（不算完成）。
+    """
+    codes = _campaign_codes(s)
+    if not codes:
+        log("   ⏭️ 活动中心: 未发现可用活动码")
         return None
+    prizes = []
+    for camp in codes:
+        q = "?activity_code=" + camp
+        st, cfg = _annual_report_req(s, "GET", "/config" + q)
+        code = cfg.get("code") if isinstance(cfg, dict) else None
+        if st in (401, 403):
+            log("   ⚠️活动中心[%s]: 查询被拒（HTTP %s），跳过" % (camp, st))
+            continue
+        if st == 410 or code == 12331:
+            log("   ⏭️活动中心[%s]: 活动未开始或已结束（HTTP %s code=%s）"
+                % (camp, st, code))
+            continue
+        if st != 200 or code not in (0, None):
+            log("   ⏭️活动中心[%s]: 活动配置读取失败（HTTP %s code=%s），跳过"
+                % (camp, st, code))
+            continue
+        if _campaign_in_period(cfg) is False:
+            log("   ⏭️活动中心[%s]: 不在活动期（in_period=false），跳过" % camp)
+            continue
+
+        st, tp = _annual_report_req(s, "GET", "/tasks" + q)
+        tcode = tp.get("code") if isinstance(tp, dict) else None
+        if st == 410 or tcode == 12331:
+            log("   ⏭️活动中心[%s]: 活动未开始或已结束（HTTP %s code=%s）"
+                % (camp, st, tcode))
+            continue
+        if st != 200 or tcode not in (0, None):
+            if st in (401, 403):
+                log("   ⚠️活动中心[%s]: 任务查询被拒（HTTP %s），跳过" % (camp, st))
+            else:
+                log("   ⚠️活动中心[%s]: 任务读取失败（HTTP %s code=%s），跳过"
+                    % (camp, st, tcode))
+            continue
+
+        data = tp.get("data") if isinstance(tp.get("data"), dict) else {}
+        prog = {p.get("task_code"): p for p in (data.get("progress") or [])
+                if isinstance(p, dict) and p.get("task_code")}
+        for task in data.get("tasks") or []:
+            if not isinstance(task, dict):
+                continue
+            task_code = str(task.get("task_code") or "").strip()
+            if not _campaign_code_ok(task_code):
+                continue
+            if task.get("enabled", 1) in (0, False):
+                continue
+            if _campaign_task_is_paid(task):
+                continue
+            row = prog.get(task_code) or {}
+            if row.get("claimed_at"):
+                continue
+            if task.get("need_view") and not row.get("viewed_at"):
+                vst, vp = _annual_report_req(
+                    s, "POST", "/tasks/%s/viewed%s" % (task_code, q))
+                if vst == 200 and (vp.get("code") in (0, None)):
+                    log("   👀活动中心[%s/%s]: 已打点 viewed（仅浏览，不算完成）"
+                        % (camp, task_code))
+                else:
+                    log("   ⚠️活动中心[%s/%s]: viewed 失败（HTTP %s code=%s）"
+                        % (camp, task_code, vst, vp.get("code")))
+            target = task.get("target_count") or 0
+            try:
+                cur = int(row.get("progress") or 0)
+            except (TypeError, ValueError):
+                cur = 0
+            done = bool(row.get("completed_at")) or (target > 0 and cur >= target)
+            if not done:
+                continue
+            st, cp = _annual_report_req(
+                s, "POST", "/tasks/%s/claim%s" % (task_code, q))
+            ccode = cp.get("code") if isinstance(cp, dict) else None
+            if st == 200 and ccode in (0, None):
+                log("   🎁活动中心[%s/%s]: 已领取" % (camp, task_code))
+            elif ccode == 12304:
+                log("   ⏭️活动中心[%s/%s]: 未达标（12304）" % (camp, task_code))
+            elif ccode == 12333:
+                log("   ⏭️活动中心[%s/%s]: 已领取（12333）" % (camp, task_code))
+            elif ccode == 12331 or st == 410:
+                log("   ⏭️活动中心[%s/%s]: 活动已结束（12331/410）" % (camp, task_code))
+            elif ccode in (12330, 12352):
+                log("   ⚠️活动中心[%s/%s]: 协议未同意（%s）" % (camp, task_code, ccode))
+            else:
+                log("   ⚠️活动中心[%s/%s]: 领奖失败（HTTP %s code=%s %s）"
+                    % (camp, task_code, st, ccode,
+                       str(cp.get("msg") or cp.get("message") or "")[:60]))
+
+        prize = _campaign_lottery_draw(s, camp, log, "活动[%s]" % camp,
+                                       "活动[%s]" % camp)
+        if prize:
+            prizes.append((camp, prize))
+    return prizes or None
 
 
 MP_EXPERT_CATEGORY = "16-BackToSchool"
@@ -7225,6 +7437,8 @@ def run_account(idx, acc, do_desktop):
     _run("使用5个模板", ["template_5"], lambda: t_template_5(s, uid, nick, log))
     _run("小程序活动任务", sorted(CAMPAIGN_TASK_CODES),
          lambda: t_campaigns(s, uid, nick, log))
+    _run("活动中心任务", ["campaign_center"],
+         lambda: t_campaign_center(s, uid, nick, log))
     _run("年度报告活动", ["annual_report"], lambda: t_annual_report(s, uid, nick, log))
     _run("GLM-5.2/和AI聊天5次", ["Model_chat_GLM5.2", "chat_5"], lambda: t_glm52(s, uid, nick, log))
     _run("夜猫子", ["black_cat"], lambda: t_black_cat(s, uid, nick, log))

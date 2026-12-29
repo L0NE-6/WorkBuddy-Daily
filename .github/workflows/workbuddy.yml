@@ -91,6 +91,7 @@ jobs:
           QL_TOKEN: ${{ secrets.QL_TOKEN }}
           WORKBUDDY_TASKS: ${{ secrets.WORKBUDDY_TASKS }}
           WORKBUDDY_SKIP_TASKS: ${{ secrets.WORKBUDDY_SKIP_TASKS }}
+          WORKBUDDY_CAMPAIGN_CODES: ${{ secrets.WORKBUDDY_CAMPAIGN_CODES }}
           WORKBUDDY_MP_GAP: ${{ secrets.WORKBUDDY_MP_GAP }}
           WORKBUDDY_MAKEUP_MAX_PER_RUN: ${{ secrets.WORKBUDDY_MAKEUP_MAX_PER_RUN }}
           WORKBUDDY_ACTIVITY_STATE: ${{ secrets.WORKBUDDY_ACTIVITY_STATE }}

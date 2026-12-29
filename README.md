@@ -6,11 +6,11 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v70**（2026-12-29） · 最新更新：新增 2026 年度报告活动任务（看完年度报告自动完成隐藏任务并领奖 + 抽奖 1 次，幂等可重入）
+> 当前版本：**v71**（2026-12-29） · 最新更新：新增活动中心（通用活动任务领奖 + 官方 banner 自动发现活动码 + 通用抽奖）；新增 `wb_finder_follow` 任务识别
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
-🔐 Token 永续 · ✅ 国内 46 项自动化 · 🌍 国际版每日活跃 · 📱 小程序链式任务 · 🖥️ 桌面换血 · 🎮 8 项玩法 · 💰 三类查询 · 🎁 自动领奖 · 📊 全中文报告 · 📢 多渠道推送 · 🐧 青龙友好 · ☁️ GitHub Actions
+🔐 Token 永续 · ✅ 国内 47 项自动化 · 🌍 国际版每日活跃 · 📱 小程序链式任务 · 🖥️ 桌面换血 · 🎮 8 项玩法 · 💰 三类查询 · 🎁 自动领奖 · 📊 全中文报告 · 📢 多渠道推送 · 🐧 青龙友好 · ☁️ GitHub Actions
 
 <img src="https://img.shields.io/github/v/release/L0NE-6/WorkBuddy-Daily?style=for-the-badge&label=Release&color=2ea44f&logo=github" />
 <img src="https://img.shields.io/github/stars/L0NE-6/WorkBuddy-Daily?style=for-the-badge&label=Stars&color=FFC75F&logo=github" />
@@ -418,6 +418,7 @@ python daily_forward.py daily.log --wx
 | `QL_URL` / `QL_DIR` / `QL_TOKEN` | ⬜ | 可选：面板地址（默认 `http://127.0.0.1:5700`）/ 数据目录（默认 `/ql`）/ 旧版面板 token；旧版自动读 `$QL_DIR/config/auth.json` 与 `$QL_DIR/data/config/auth.json` |
 | `WORKBUDDY_TASKS` | ⬜ | 可选，**白名单**：只跑列出的子任务（逗号/空格/顿号分隔，大小写不敏感） |
 | `WORKBUDDY_SKIP_TASKS` | ⬜ | 可选，**黑名单**：跳过列出的子任务（与白名单可叠加，黑名单优先） |
+| `WORKBUDDY_CAMPAIGN_CODES` | ⬜ | 可选，额外活动码（逗号/空格分隔）；与内置活动码、官方 banner 自动发现结果合并去重 |
 | `WORKBUDDY_MP_GAP` | ⬜ | 可选，mp 对话事件之间的间隔秒数（默认 `45`） |
 | `WORKBUDDY_ACTIVITY_STATE` | ⬜ | 可选，每日活跃上报的本地去重文件路径（默认 `workbuddy_activity_state.json`） |
 | `WORKBUDDY_ACTIVITY_CHAT_FALLBACK` | ⬜ | 可选，热力图仍为 0 时是否补一次真实对话（默认开启） |
@@ -441,7 +442,7 @@ python daily_forward.py daily.log --wx
 > WORKBUDDY_SKIP_TASKS=lottery,redeem
 > ```
 >
-> 代号：成长任务直接用 `task_code`（如 `chat_5`、`expert_5`、`black_cat`、`Sequential_Tasks_5`）；活动任务用 `annual_report`（2026 年度报告活动）；玩法/流程用别名 `checkin` `travel` `lottery` `redeem` `gift` `makeup` `badges` `blindbox` `buddy_info` `desktop`。
+> 代号：成长任务直接用 `task_code`（如 `chat_5`、`expert_5`、`black_cat`、`Sequential_Tasks_5`）；活动任务用 `annual_report`（2026 年度报告活动）与 `campaign_center`（活动中心）；玩法/流程用别名 `checkin` `travel` `lottery` `redeem` `gift` `makeup` `badges` `blindbox` `buddy_info` `desktop`。
 >
 > 被跳过的任务**不会执行、也不会被领奖**（在列表里保持未完成）；`first_buddy` 与 accept/领奖流程不受过滤影响。
 >
@@ -490,7 +491,7 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 
 ## 📦 任务清单
 
-> 单账号每轮按服务端下发逐项核对：**当前为 25 项 = 24 项自动 + 1 项需人工（关注公众号）**；脚本覆盖能力共 **46 项**（云端 23 + 小程序 7 + PC 灵感 1 + 互动玩法 8 + 每日签到 1 + 小程序活动 6 + 年度报告 1）。
+> 单账号每轮按服务端下发逐项核对：**当前为 26 项 = 24 项自动 + 2 项需人工（关注公众号 / 关注公众号与视频号）**；脚本覆盖能力共 **47 项**（云端 23 + 小程序 7 + PC 灵感 1 + 互动玩法 8 + 每日签到 1 + 小程序活动 6 + 活动中心 1 + 年度报告 1）。
 >
 > 📌 另有 **微信公众号关注任务**（`wb_wechat_oa_subscribe_task`）——需真人扫码关注满 24 小时，脚本会检测并提示，不自动完成。
 >
@@ -600,6 +601,22 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 > 🔁 **幂等与容错**：`event_id` / `client_token` 作幂等键；`12337/12338`（限流/繁忙）重试一次（同一 `client_token`），`12332` 次数不足、`12333` 已领取、`12331` 活动结束、`12334/12354` 无权限均记日志不抛异常。
 > 🎛️ 任务过滤：`WORKBUDDY_TASKS=annual_report` 只跑本活动，`WORKBUDDY_SKIP_TASKS=annual_report` 跳过。
 
+### 🎪 活动中心（`campaign_center` · 通用活动任务 + 抽奖）
+
+活动码自动发现，活动一换码也不用改脚本；接口在 `https://www.workbuddy.cn/portal/activity/*`：
+
+| 步骤 | 接口 | 说明 |
+| :--- | :--- | :--- |
+| 活动码来源 | 内置 `campaign_annual_2026` / `campaign_202612` + `WORKBUDDY_CAMPAIGN_CODES` + `GET /v2/activity/workbuddy/banner` | banner 取 `data.activity_id` 与 `action.url` / `fallback_url` 里的 `activity_code=`；非 0 业务码 / 异常忽略 |
+| 活动期判断 | `GET .../config?activity_code=<code>` | `in_period=false` 直接跳过 |
+| 任务列表 | `GET .../tasks?activity_code=<code>` | 读 `tasks[]` + `progress[]` |
+| 补领奖 | `POST .../tasks/<task>/claim?activity_code=<code>` | `completed_at` 有值（或 `progress >= target_count`）且未 `claimed_at` 才领；`12304/12333/12331` 等容错 |
+| 浏览打点 | `POST .../tasks/<task>/viewed?activity_code=<code>` | `need_view` 且未 `viewed_at` 才打点，仅浏览不算完成 |
+| 通用抽奖 | `GET .../lottery/profile` → `POST .../lottery/wheel/draw` | 每个在期活动 `chances.balance > 0` 才抽；复用年度报告同一套抽奖逻辑（UUID `client_token` 幂等） |
+
+> 💳 **付费任务自动跳过**：`claim_mode=auto`、`mutex_group=paid_once` 或标题明显是开通/升级/加购/会员类的任务只读跳过，不调 claim。
+> 🎛️ 任务过滤：`WORKBUDDY_TASKS=campaign_center` 只跑活动中心；`annual_report` 仍单独控制年度报告隐藏任务。
+
 ### 🎮 互动玩法（8 项）
 
 抽奖 · 盲盒 · Buddy 信息 · 派猫猫旅行 · 连签兑换 · 补签卡 · 礼包补偿 · 徽章
@@ -647,15 +664,16 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 | 成长中心任务（云端） | 23 | 23 | 0 |
 | 小程序任务 | 7 | 7 | 0 |
 | 小程序活动任务 | 6 | 6 | 0 |
+| 活动中心（通用活动任务） | 1 | 1 | 0 |
 | 年度报告活动 | 1 | 1 | 0 |
 | 互动玩法 | 8 | 8 | 0 |
 | 每日签到 | 1 | 1 | 0 |
 | 📦 已归档 | 3 类 | — | 开学季活动（含大转盘）· 校园日 `school_season` · 公益专家 `Expert_Philanthropy` |
-| **合计** | **46** | **46** | **0** |
+| **合计** | **47** | **47** | **0** |
 
 > ℹ️ 成长中心任务会随活动更新。脚本内置**未覆盖任务检测**：遇到没适配的新任务会在日志中明确提示。
 >
-> 📌 另有 1 项需人工：微信公众号关注（`wb_wechat_oa_subscribe_task`，脚本检测并提示，不自动完成）。
+> 📌 另有 2 项需人工：微信公众号关注（`wb_wechat_oa_subscribe_task`）与关注公众号与视频号（`wb_finder_follow`），脚本检测并提示，不自动完成。
 
 ---
 
@@ -814,7 +832,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v70`（2026-12-29，新增 2026 年度报告活动任务 + 抽奖）· **脚本版本**：`v3.64` · **登录工具**：`v2.1`
+- **当前发布版**：`v71`（2026-12-29，新增活动中心：通用活动任务 + 活动码自动发现 + 通用抽奖）· **脚本版本**：`v3.65` · **登录工具**：`v2.1`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 

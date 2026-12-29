@@ -4762,7 +4762,8 @@ class AnnualReportTaskTests(unittest.TestCase):
 
     def _module(self):
         return load_functions(
-            "t_annual_report", "_annual_report_req", "api_retry",
+            "t_annual_report", "_annual_report_req", "_campaign_lottery_draw",
+            "_campaign_agree", "api_retry",
             BASE="https://www.workbuddy.cn",
             ANNUAL_REPORT_CAMPAIGN=assignment_value("ANNUAL_REPORT_CAMPAIGN"),
             ANNUAL_REPORT_TASK=assignment_value("ANNUAL_REPORT_TASK"),
@@ -4942,3 +4943,168 @@ class AnnualReportTaskTests(unittest.TestCase):
         self.assertFalse(module["_is_growth_task_code"]("annual_report"))
         self.assertEqual("年度报告活动",
                          assignment_value("TASK_NAME_CN")["annual_report"])
+
+
+class CampaignCenterTests(unittest.TestCase):
+    """活动中心：通用活动任务领奖 + need_view 打点 + 活动码发现 + 抽奖复用。"""
+
+    def _module(self, default_codes=("campaign_test",)):
+        return load_functions(
+            "t_campaign_center", "_campaign_codes", "_campaign_banner_codes",
+            "_campaign_code_ok", "_campaign_in_period", "_campaign_task_is_paid",
+            "_campaign_agree", "_campaign_lottery_draw", "_annual_report_req",
+            "api_retry",
+            BASE="https://www.workbuddy.cn",
+            CAMPAIGN_CENTER_DEFAULT_CODES=default_codes,
+            CAMPAIGN_PAID_TITLE_HINTS=assignment_value("CAMPAIGN_PAID_TITLE_HINTS"),
+            ANNUAL_REPORT_RETRY_GAP=0,
+            ANNUAL_REPORT_HEADERS=assignment_value("ANNUAL_REPORT_HEADERS"),
+            os=os, re=re, parse_qs=parse_qs, urlparse=urlparse,
+            uuid=uuid,
+            time=types.SimpleNamespace(sleep=lambda _seconds: None),
+        )
+
+    def _path(self, url):
+        return url.split("?")[0].split("www.workbuddy.cn", 1)[1]
+
+    def test_completed_unclaimed_claims_and_need_view_marks_viewed(self):
+        tasks = [
+            {"task_code": "done_task", "title": "完成对话", "target_count": 1,
+             "need_view": False, "enabled": 1, "reward_credit": 100},
+            {"task_code": "view_task", "title": "看看任务", "target_count": 1,
+             "need_view": True, "enabled": 1, "reward_credit": 0},
+            {"task_code": "paid_task", "title": "开通标准版·月付", "target_count": 1,
+             "need_view": False, "enabled": 1, "claim_mode": "auto",
+             "reward_credit": 100},
+            {"task_code": "paid_title", "title": "升级旗舰版·年付", "target_count": 1,
+             "need_view": True, "enabled": 1, "reward_credit": 200},
+        ]
+        progress = [
+            {"task_code": "done_task", "progress": 1,
+             "completed_at": "2026-12-29T10:00:00", "claimed_at": None,
+             "viewed_at": None},
+            {"task_code": "view_task", "progress": 0, "completed_at": None,
+             "claimed_at": None, "viewed_at": None},
+            {"task_code": "paid_task", "progress": 1,
+             "completed_at": "2026-12-29T10:00:00", "claimed_at": None},
+            {"task_code": "paid_title", "progress": 1,
+             "completed_at": "2026-12-29T10:00:00", "claimed_at": None},
+        ]
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302, "msg": "activity is offline"}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": tasks, "progress": progress}}),
+            FakeResponse(200, {"code": 0}),
+            FakeResponse(200, {"code": 0}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            self._module()["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        calls = [(method, self._path(url)) for method, url, _kw in session.calls]
+        self.assertIn(("POST", "/portal/activity/tasks/done_task/claim"),
+                      calls)
+        self.assertIn(("POST", "/portal/activity/tasks/view_task/viewed"),
+                      calls)
+        self.assertFalse(any("paid_task" in url or "paid_title" in url
+                             for _m, url, _kw in session.calls))
+        self.assertFalse(any("/lottery/wheel/draw" in url
+                             for _m, url, _kw in session.calls))
+        claim_url = next(url for m, url, _kw in session.calls
+                         if m == "POST" and "/done_task/claim" in url)
+        self.assertIn("activity_code=campaign_test", claim_url)
+        self.assertTrue(any("已领取" in line for line in logs))
+        self.assertTrue(any("viewed" in line for line in logs))
+
+    def test_in_period_false_skips_campaign(self):
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302, "msg": "activity is offline"}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": False}}}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            self._module(("campaign_off", "campaign_on"))["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        task_urls = [url for _m, url, _kw in session.calls if "/tasks?" in url]
+        self.assertEqual(1, len(task_urls))
+        self.assertIn("campaign_on", task_urls[0])
+        self.assertTrue(any("in_period=false" in line for line in logs))
+
+    def test_banner_discovery_parses_codes_and_tolerates_12302(self):
+        module = self._module()
+        session = FakeSession([FakeResponse(200, {"code": 0, "data": {
+            "activity_id": "campaign_a",
+            "action": {
+                "url": "https://www.workbuddy.cn/act?activity_code=campaign_b&from=x",
+                "fallback_url": "https://www.workbuddy.cn/act?activity_code=campaign_a",
+            }}})])
+        self.assertEqual(["campaign_a", "campaign_b"],
+                         module["_campaign_banner_codes"](session))
+        offline = FakeSession([FakeResponse(200, {
+            "code": 12302, "msg": "activity is offline"})])
+        self.assertEqual([], module["_campaign_banner_codes"](offline))
+        broken = FakeSession([])
+        self.assertEqual([], module["_campaign_banner_codes"](broken))
+
+    def test_env_campaign_codes_are_merged(self):
+        module = self._module(default_codes=("campaign_builtin",))
+        session = FakeSession([FakeResponse(200, {"code": 0, "data": {
+            "activity_id": "campaign_banner", "action": {}}})])
+        with mock.patch.dict(os.environ, {
+                "WORKBUDDY_CAMPAIGN_CODES": "campaign_env_a, campaign_env_b"}):
+            codes = module["_campaign_codes"](session)
+        self.assertEqual(["campaign_builtin", "campaign_env_a",
+                          "campaign_env_b", "campaign_banner"], codes)
+
+    def test_lottery_draw_reuses_profile_and_token(self):
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302, "msg": "activity is offline"}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            FakeResponse(200, {"code": 0, "data": {
+                "prize_name": "88 积分", "credit_amount": 88, "balance_after": 0}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            prizes = self._module()["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        self.assertEqual([("campaign_test", "88 积分")], prizes)
+        draw = [kw["json"] for m, url, kw in session.calls
+                if m == "POST" and "/lottery/wheel/draw" in url]
+        self.assertEqual(1, len(draw))
+        self.assertEqual("campaign_test", draw[0]["activity_code"])
+        uuid.UUID(draw[0]["client_token"])
+        self.assertTrue(any("88 积分" in line for line in logs))
+
+    def test_claim_business_errors_are_logged_not_raised(self):
+        tasks = [
+            {"task_code": "t_12304", "title": "未达标", "target_count": 1,
+             "enabled": 1},
+            {"task_code": "t_12331", "title": "已结束", "target_count": 1,
+             "enabled": 1},
+        ]
+        progress = [
+            {"task_code": "t_12304", "progress": 1,
+             "completed_at": "2026-12-29T10:00:00", "claimed_at": None},
+            {"task_code": "t_12331", "progress": 1,
+             "completed_at": "2026-12-29T10:00:00", "claimed_at": None},
+        ]
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": tasks, "progress": progress}}),
+            FakeResponse(200, {"code": 12304, "msg": "not completed"}),
+            FakeResponse(410, {"code": 12331, "msg": "ended"}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            self._module()["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        self.assertTrue(any("12304" in line for line in logs))
+        self.assertTrue(any("12331" in line for line in logs))
