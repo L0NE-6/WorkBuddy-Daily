@@ -1,5 +1,19 @@
 # 更新日志
 
+## v74（2026-12-31）
+
+### 修复：多账号签到时第 2 个账号被时间预算跳过（#80）
+
+- **根因**：`WORKBUDDY_TIME_BUDGET`（默认 480 秒）被当成整个主流程的总预算，`budget_started` 在账号循环前只记一次；账号 1 跑满 480 秒后，`_time_budget_exhausted()` 判定剩余不足 `TIME_BUDGET_MIN_ACCOUNT`（30 秒），账号 2 起全部被跳过
+- `workbuddy_daily.py`：
+  - 新增 `_total_time_budget(account_count)`：总预算 = 每账号预算 × 账号数（`WORKBUDDY_TIME_BUDGET=0` 仍关闭预算）
+  - `_time_budget_exhausted(started_at, now=None, total_budget=None)` 新增可选 `total_budget` 参数；不传时仍按单账号预算判断，保持旧调用兼容
+  - 主流程账号循环改用 `_total_time_budget(len(ACCOUNTS))`，账号 1 花 480 秒后账号 2 仍有独立预算可跑；总预算耗尽（剩余不足 30 秒）才跳过，汇总跳过文案不变
+  - 头部 docstring 同步说明：每账号预算（默认 480 秒），总预算 = 预算 × 账号数
+- README：两处 `WORKBUDDY_TIME_BUDGET` 环境变量说明更新为每账号预算口径；版本行更新至 v74 / 脚本 v3.68
+- 回归测试：更新 `test_time_budget_env_and_exhaustion`（单账号语义不变、2 账号总预算 960、账号 1 用满 480 秒后账号 2 仍可运行、`0` 关闭）；新增 `test_main_runs_second_account_after_first_uses_budget` 验证主流程账号循环；`pytest` 321 passed
+- 脚本版本 v3.68
+
 ## v73（2026-12-31）
 
 ### 新增：国际版补齐多渠道推送（#78）

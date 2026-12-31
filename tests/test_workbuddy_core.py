@@ -4687,19 +4687,84 @@ class CheckinCompatAndRetryTests(unittest.TestCase):
 
     def test_time_budget_env_and_exhaustion(self):
         module = load_functions(
-            "_time_budget_seconds", "_time_budget_exhausted",
+            "_time_budget_seconds", "_total_time_budget", "_time_budget_exhausted",
             os=os, time=time, DEFAULT_TIME_BUDGET=480.0,
             TIME_BUDGET_MIN_ACCOUNT=30.0,
         )
         with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": ""}):
             self.assertEqual(480.0, module["_time_budget_seconds"]())
+            # 不传 total_budget 时保持单账号语义
             self.assertFalse(module["_time_budget_exhausted"](1000.0, now=1400.0))
             self.assertTrue(module["_time_budget_exhausted"](1000.0, now=1451.0))
+            # 单账号：总预算 = 480，语义不变
+            self.assertEqual(480.0, module["_total_time_budget"](1))
+            # 多账号：每账号 480，2 个账号总预算 960（issue #80）
+            total = module["_total_time_budget"](2)
+            self.assertEqual(960.0, total)
+            # 账号 1 跑满 480 秒后，账号 2 仍可运行
+            self.assertFalse(module["_time_budget_exhausted"](
+                1000.0, now=1480.0, total_budget=total))
+            self.assertFalse(module["_time_budget_exhausted"](
+                1000.0, now=1929.0, total_budget=total))
+            # 总预算剩余不足 30 秒才跳过
+            self.assertTrue(module["_time_budget_exhausted"](
+                1000.0, now=1931.0, total_budget=total))
         with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": "60"}):
             self.assertEqual(60.0, module["_time_budget_seconds"]())
             self.assertTrue(module["_time_budget_exhausted"](1000.0, now=1031.0))
+            self.assertEqual(180.0, module["_total_time_budget"](3))
+            self.assertFalse(module["_time_budget_exhausted"](
+                1000.0, now=1061.0, total_budget=180.0))
+            self.assertTrue(module["_time_budget_exhausted"](
+                1000.0, now=1151.0, total_budget=180.0))
         with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": "0"}):
             self.assertFalse(module["_time_budget_exhausted"](1000.0, now=999999.0))
+            self.assertEqual(0.0, module["_total_time_budget"](3))
+            self.assertFalse(module["_time_budget_exhausted"](
+                1000.0, now=999999.0, total_budget=0.0))
+
+    def test_main_runs_second_account_after_first_uses_budget(self):
+        """issue #80：多账号时账号 1 用完 480 秒，账号 2 仍能跑（总预算 960）。"""
+        clock = {"now": 1000.0}
+        ran = []
+
+        class _Time:
+            @staticmethod
+            def monotonic():
+                return clock["now"]
+
+            @staticmethod
+            def sleep(sec):
+                clock["now"] += sec
+
+            @staticmethod
+            def strftime(fmt):
+                return "00:00:00"
+
+        def run_account(idx, acc, do_desktop):
+            ran.append(idx)
+            clock["now"] += 480.0
+            return ["ok"], {"idx": idx, "note": acc.get("note", ""),
+                            "checked_in": True}
+
+        pushed = []
+        module = load_functions(
+            "main", "_time_budget_seconds", "_total_time_budget",
+            "_time_budget_exhausted",
+            sys=sys, ACCOUNTS=[{"note": "1"}, {"note": "2"}],
+            NO_DESKTOP=True, QUERY_ONLY=False, SIGN_RETRY_ONLY=False,
+            run_account=run_account, time=_Time,
+            _notify_or_skip=lambda summaries: pushed.append(summaries),
+            os=os, DEFAULT_TIME_BUDGET=480.0, TIME_BUDGET_MIN_ACCOUNT=30.0,
+            print=lambda *a, **k: None,
+        )
+        with mock.patch.dict(os.environ, {"WORKBUDDY_TIME_BUDGET": ""}):
+            with mock.patch.object(sys, "argv", ["workbuddy_daily.py"]):
+                module["main"]()
+        self.assertEqual([1, 2], ran)
+        self.assertEqual(1, len(pushed))
+        self.assertEqual(2, len(pushed[0]))
+        self.assertFalse(any(sm.get("skipped_budget") for sm in pushed[0]))
 
     def test_build_summary_notes_budget_skips(self):
         module = load_functions(

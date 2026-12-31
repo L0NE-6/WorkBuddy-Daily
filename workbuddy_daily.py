@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.67
+🌱 WorkBuddy Daily - 全能签到脚本 v3.68
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -96,8 +96,9 @@
    WORKBUDDY_ACTIVITY_FORCE_CHAT
                             【可选】强制跳过合成事件，直接调免费模型完成一次对话点亮
                             活跃地图/热力图（默认 0；等价 --activity-force-chat）
-   WORKBUDDY_TIME_BUDGET     【可选】主流程总时间预算秒数（默认 480；每个账号开始前检查
-                            剩余时间，不够就跳过并在汇总里说明；设 0 关闭预算）
+   WORKBUDDY_TIME_BUDGET     【可选】每个账号的时间预算秒数（默认 480；总预算 = 预算 ×
+                            账号数，每个账号开始前检查剩余总预算，不够就跳过并在汇总里
+                            说明；设 0 关闭预算）
    WORKBUDDY_RETRY_BACKOFF   【可选】网络异常重试退避秒数表，逗号分隔（默认 5,15,30）
    WORKBUDDY_CHECKIN_RECHECK_DELAY
                             【可选】签到 429「请求处理中」回查前的等待秒数（默认 3）
@@ -8051,9 +8052,20 @@ def _time_budget_seconds():
         return DEFAULT_TIME_BUDGET
 
 
-def _time_budget_exhausted(started_at, now=None):
-    """剩余预算是否已不够再跑下一个账号（预留 TIME_BUDGET_MIN_ACCOUNT 秒）。"""
-    budget = _time_budget_seconds()
+def _total_time_budget(account_count):
+    """整个主流程的总预算 = 每账号预算 × 账号数；WORKBUDDY_TIME_BUDGET=0 关闭预算。"""
+    per_account = _time_budget_seconds()
+    if per_account <= 0:
+        return 0.0
+    return per_account * max(1, int(account_count))
+
+
+def _time_budget_exhausted(started_at, now=None, total_budget=None):
+    """剩余预算是否已不够再跑下一个账号（预留 TIME_BUDGET_MIN_ACCOUNT 秒）。
+
+    total_budget 为主流程总预算；不传时按单账号预算判断，保持旧调用兼容。
+    """
+    budget = _time_budget_seconds() if total_budget is None else float(total_budget)
     if budget <= 0:
         return False
     current = time.monotonic() if now is None else now
@@ -8102,12 +8114,16 @@ def main():
                 summaries.append(sm)
     else:
         # 云端任务并发，桌面任务串行
+        # 时间预算按账号计：总预算 = 每账号预算 × 账号数，避免账号 1 花光预算后
+        # 后续账号全部被跳过（issue #80）。
         budget_started = time.monotonic()
+        total_budget = _total_time_budget(len(ACCOUNTS))
         for i, acc in enumerate(ACCOUNTS):
-            if _time_budget_exhausted(budget_started):
-                msg = ("[%s][账号%d] ⏭️ 时间预算不足（WORKBUDDY_TIME_BUDGET=%g 秒），"
-                       "本轮跳过该账号" % (time.strftime("%H:%M:%S"), i + 1,
-                                          _time_budget_seconds()))
+            if _time_budget_exhausted(budget_started, total_budget=total_budget):
+                msg = ("[%s][账号%d] ⏭️ 时间预算不足（WORKBUDDY_TIME_BUDGET=%g 秒/账号，"
+                       "总预算 %g 秒），本轮跳过该账号"
+                       % (time.strftime("%H:%M:%S"), i + 1,
+                          _time_budget_seconds(), total_budget))
                 print(msg)
                 all_msgs.append(msg)
                 summaries.append({

@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v73**（2026-12-31） · 最新更新：国际版补齐多渠道推送（Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / Telegram / 飞书加签 / 青龙默认通知）
+> 当前版本：**v74**（2026-12-31） · 最新更新：修复多账号签到时时间预算被第 1 个账号耗尽导致后续账号被跳过（改为每账号独立预算，issue #80）
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -203,7 +203,7 @@ pip3 install requests
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（`wb_refresh_tokens.json` / `WORKBUDDY_ACCESS_TOKEN.txt` / 补偿防重等）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希 |
 | `WORKBUDDY_MAKEUP_MAX_PER_RUN` | ⬜ | 可选，每轮最多补签几张（默认 `1`，最高 `10`） |
-| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，主流程总时间预算秒数（默认 `480`）；每个账号开始前检查剩余时间，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
+| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，每个账号的时间预算秒数（默认 `480`），总预算 = 预算 × 账号数；每个账号开始前检查剩余总预算，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
 | `WORKBUDDY_RETRY_BACKOFF` | ⬜ | 可选，网络异常重试退避秒数表，逗号分隔（默认 `5,15,30`） |
 | `WORKBUDDY_CHECKIN_RECHECK_DELAY` | ⬜ | 可选，签到 429「请求处理中」回查前的等待秒数（默认 `3`） |
 
@@ -467,7 +467,7 @@ python daily_forward.py daily.log --wx
 | `WORKBUDDY_STATE_DIR` | ⬜ | 可选，状态文件目录（令牌库 `wb_refresh_tokens.json`、`WORKBUDDY_ACCESS_TOKEN.txt`、补偿防重等的默认落点）。不设＝脚本同级目录（原行为）；容器部署、脚本目录只读，或升级会覆盖脚本目录时，指向持久目录可避免轮换后的令牌库被一并替换 |
 | `WORKBUDDY_SIGN_RETRY` | ⬜ | 可选，签到瞬时失败补签状态文件路径（默认 `workbuddy_sign_retry.json`）；仅保存 UID 哈希，不保存凭据或用户标识 |
 | `WORKBUDDY_MAKEUP_MAX_PER_RUN` | ⬜ | 可选，每轮最多补签几张（默认 `1`，最高 `10`） |
-| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，主流程总时间预算秒数（默认 `480`）；每个账号开始前检查剩余时间，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
+| `WORKBUDDY_TIME_BUDGET` | ⬜ | 可选，每个账号的时间预算秒数（默认 `480`），总预算 = 预算 × 账号数；每个账号开始前检查剩余总预算，不够就跳过并在汇总里说明；设 `0` 关闭预算 |
 | `WORKBUDDY_RETRY_BACKOFF` | ⬜ | 可选，网络异常重试退避秒数表，逗号分隔（默认 `5,15,30`） |
 | `WORKBUDDY_CHECKIN_RECHECK_DELAY` | ⬜ | 可选，签到 429「请求处理中」回查前的等待秒数（默认 `3`） |
 
@@ -871,7 +871,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v73`（2026-12-31，国际版补齐 Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / Telegram / 飞书加签 / 青龙默认通知，工作流透传全部推送变量）· **脚本版本**：`v3.67` · **登录工具**：`v2.2`
+- **当前发布版**：`v74`（2026-12-31，修复多账号时间预算：每账号 480 秒、总预算 = 预算 × 账号数，issue #80）· **脚本版本**：`v3.68` · **登录工具**：`v2.2`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 
