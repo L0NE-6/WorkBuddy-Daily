@@ -116,11 +116,13 @@ jobs:
           WORKBUDDY_INTL_MODELS: ${{ secrets.WORKBUDDY_INTL_MODELS }}
           PLUSPLUS_TOKEN: ${{ secrets.PLUSPLUS_TOKEN }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          QYWX_TOKEN: ${{ secrets.QYWX_TOKEN }}
+          WECHAT_WEBHOOK: ${{ secrets.WECHAT_WEBHOOK }}
           BARK_URL: ${{ secrets.BARK_URL }}
           WXPUSHER_APP_TOKEN: ${{ secrets.WXPUSHER_APP_TOKEN }}
           WXPUSHER_UID: ${{ secrets.WXPUSHER_UID }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
-          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -134,6 +136,7 @@ jobs:
           QL_TOKEN: ${{ secrets.QL_TOKEN }}
           WORKBUDDY_STATE_DIR: ${{ secrets.WORKBUDDY_STATE_DIR }}
           WORKBUDDY_NOTIFY: ${{ secrets.WORKBUDDY_NOTIFY }}
+          NO_NOTIFY: ${{ secrets.NO_NOTIFY }}
         run: python workbuddy_intl_daily.py
 
       - name: No account configured

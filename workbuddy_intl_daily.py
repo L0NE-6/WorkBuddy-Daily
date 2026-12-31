@@ -27,15 +27,28 @@ WorkBuddy AI（国际版）每日活跃与等级任务 - 青龙脚本
 口径说明：
   - 活动未开放是**正常状态**，不会当成失败；
   - 签到成功 ≠ 活跃成功：分开报告；任一发失败只作附加说明，不把签到判成失败；
-  - 一个账号只需要跑一轮，结果推送企业微信 / PushPlus。
+  - 一个账号只需要跑一轮，结果推送到所有已配置的渠道（PushPlus / 企业微信 / Bark /
+    WxPusher / Server酱 / 钉钉 / Telegram / 飞书 / 青龙默认通知）。
 
 环境变量：
   WORKBUDDY_INTL_TOKENS  多账号，换行或 & 分隔，每条：`token` / `备注|token` / `备注|token|uid` / `备注|token|uid|refresh_token`（带 RT 可自动续期）
                          （token 是 www.workbuddy.ai 的登录态，与国内版不通用）
   WORKBUDDY_TOKEN        单账号兜底（国际版登录态）
   WORKBUDDY_INTL_MODELS  可选，保活模型链，逗号分隔；默认官方免费的四个
-  QYWX_TOKEN             企业微信机器人（也兼容 WECHAT_WEBHOOK）
   PLUSPLUS_TOKEN         PushPlus（兼容 PUSHPLUS_TOKEN 别名）
+  WECOM_WEBHOOK          企业微信群机器人（完整 URL 或仅 key；兼容旧变量 QYWX_TOKEN / WECHAT_WEBHOOK）
+  BARK_URL               Bark 推送（iOS），如 https://api.day.app/xxxxxxxx
+  WXPUSHER_APP_TOKEN     WxPusher 应用令牌（AT_ 开头）
+  WXPUSHER_UID           WxPusher 用户 UID（UID_ 开头，多个用逗号/分号分隔）
+  SERVERCHAN_SENDKEY     Server酱 SendKey（sctp 开头自动走方糖通道）
+  DINGTALK_WEBHOOK       钉钉群机器人 webhook（安全设置：自定义关键词或加签）
+  DINGTALK_SECRET        钉钉加签密钥（机器人选「加签」时必填）
+  TELEGRAM_BOT_TOKEN     Telegram 机器人令牌（@BotFather 拿）
+  TELEGRAM_CHAT_ID       Telegram 接收会话 id（私聊/群/频道）
+  FEISHU_WEBHOOK         飞书群机器人 webhook（完整 URL 或仅 hook token）
+  FEISHU_SECRET          飞书加签密钥（机器人安全设置选「签名校验」时填）
+  QL_CLIENT_ID / QL_CLIENT_SECRET / QL_URL / QL_DIR / QL_TOKEN
+                         青龙面板默认通知（同国内版；未配置则跳过）
   NO_NOTIFY              设 1 关闭推送
 
 用法：
@@ -50,6 +63,7 @@ WorkBuddy AI（国际版）每日活跃与等级任务 - 青龙脚本
 import base64
 import errno
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -2091,24 +2105,336 @@ def parse_accounts(raw):
     return accounts
 
 
-def notify(text, title="WorkBuddy AI 每日活跃与等级任务"):
-    raw = text.encode("utf-8")[:1800].decode("utf-8", "ignore")
-    key = os.getenv("QYWX_TOKEN", "").strip() or os.getenv("WECHAT_WEBHOOK", "").strip()
-    if key:
-        key = key.split("key=")[-1]
-        try:
-            requests.post("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key,
-                          json={"msgtype": "text", "text": {"content": title + "\n" + raw}}, timeout=15)
-        except Exception as error:
-            log("⚠️ 企业微信推送失败: %s" % error)
+# ---------- 推送通知（PushPlus / 企业微信 / Bark / WxPusher / Server酱 / 钉钉 / Telegram / 飞书 / 青龙） ----------
+def _pushplus_notify(title, content):
+    """PushPlus 推送；未配置 PLUSPLUS_TOKEN / PUSHPLUS_TOKEN 则跳过。"""
     token = (os.getenv("PLUSPLUS_TOKEN", "").strip()
              or os.getenv("PUSHPLUS_TOKEN", "").strip())
-    if token:
+    if not token:
+        return False
+    if len(content) > 18000:
+        content = content[:18000] + "\n...(内容过长已截断)"
+    try:
+        response = requests.post(
+            "https://www.pushplus.plus/send",
+            json={"token": token, "title": title, "content": content, "template": "txt"},
+            timeout=15)
+        payload = response.json()
+        if payload.get("code") == 200:
+            log("📢 PushPlus 推送成功")
+            return True
+        log("📢 PushPlus 推送失败: %s" % str(payload.get("msg", ""))[:80])
+    except Exception as error:
+        log("📢 PushPlus 推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _wecom_notify(title, content):
+    """企业微信群机器人推送；未配置 WECOM_WEBHOOK / QYWX_TOKEN / WECHAT_WEBHOOK 则跳过。
+
+    WECOM_WEBHOOK 支持两种形态：
+      · 完整 webhook URL：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
+      · 仅 key：xxxx（自动补全 URL）
+    旧变量 QYWX_TOKEN / WECHAT_WEBHOOK 继续兼容（完整 URL 或仅 key）。
+    企业微信 text 消息上限 2048 字节，超长自动截断。
+    """
+    raw = (os.getenv("WECOM_WEBHOOK", "").strip()
+           or os.getenv("QYWX_TOKEN", "").strip()
+           or os.getenv("WECHAT_WEBHOOK", "").strip())
+    if not raw:
+        return False
+    if raw.startswith("http"):
+        url = raw
+    else:
+        url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + raw.split("key=")[-1]
+    msg = "%s\n%s" % (title, content)
+    if len(msg.encode("utf-8")) > 2000:
+        msg = msg.encode("utf-8")[:1900].decode("utf-8", "ignore") + "\n...(内容过长已截断)"
+    try:
+        response = requests.post(
+            url, json={"msgtype": "text", "text": {"content": msg}}, timeout=15)
+        payload = response.json()
+        if payload.get("errcode") == 0:
+            log("📢 企业微信推送成功")
+            return True
+        log("📢 企业微信推送失败: %s" % str(payload.get("errmsg", ""))[:80])
+    except Exception as error:
+        log("📢 企业微信推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _bark_notify(title, content):
+    """Bark 推送（iOS）；未配置 BARK_URL 则跳过。直接 POST 到 BARK_URL（/:device_key 路由），
+    不加 /push 后缀——bark-server 会把 URL 路径第二段解析为 body 参数覆盖 JSON。"""
+    url = os.getenv("BARK_URL", "").strip().rstrip("/")
+    if not url:
+        return False
+    try:
+        response = requests.post(
+            url, json={"title": title, "body": content, "group": "WorkBuddy"},
+            timeout=15)
+        payload = response.json()
+        if payload.get("code") == 200:
+            log("📢 Bark 推送成功")
+            return True
+        log("📢 Bark 推送失败: %s" % str(payload.get("message", ""))[:80])
+    except Exception as error:
+        log("📢 Bark 推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _wxpusher_notify(title, content):
+    """WxPusher 推送（微信）；未配置 WXPUSHER_APP_TOKEN / WXPUSHER_UID 则跳过。
+
+    UID 支持多个（逗号/分号分隔）。接口外层 code=1000 仅表示「受理成功」，
+    实际送达要看 data[] 里每个 uid 的状态码，因此要求至少一个接收人 code=1000 才算成功。
+    """
+    token = os.getenv("WXPUSHER_APP_TOKEN", "").strip()
+    uids = [u.strip() for u in re.split(r"[,;，\s]+", os.getenv("WXPUSHER_UID", "")) if u.strip()]
+    if not token or not uids:
+        return False
+    try:
+        response = requests.post(
+            "https://wxpusher.zjiecode.com/api/send/message",
+            json={"appToken": token, "content": content, "summary": title[:100],
+                  "contentType": 1, "uids": uids, "verifyPayType": 0},
+            timeout=15)
+        payload = response.json()
+        if payload.get("code") == 1000:
+            items = payload.get("data") or []
+            ok = [item for item in items if item.get("code") == 1000]
+            if ok:
+                log("📢 WxPusher 推送成功（%d/%d 个接收人）" % (len(ok), len(uids)))
+                return True
+            why = "；".join(sorted({str(item.get("status") or item.get("code"))[:80]
+                                   for item in items}))
+            log("📢 WxPusher 未送达: %s" % (why[:120] or "无明细"))
+            return False
+        log("📢 WxPusher 推送失败: %s" % str(payload.get("msg", ""))[:80])
+    except Exception as error:
+        log("📢 WxPusher 推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _serverchan_notify(title, content):
+    """Server酱 推送（微信）；未配置 SERVERCHAN_SENDKEY 则跳过。
+
+    · SendKey 以 sctp 开头的是「方糖」专属通道，需走 https://{uid}.push.ft07.com/send/{key}.send
+      （uid 取 SendKey 里 sctp 与 t 之间的数字）；其余走 sctapi.ftqq.com/{key}.send
+    · title 不能含换行，先压成单行；desp 支持 Markdown，原样发
+    """
+    key = os.getenv("SERVERCHAN_SENDKEY", "").strip()
+    if not key:
+        return False
+    if key.startswith("sctp"):
+        uid = re.sub(r"^sctp(\d+)t.*$", r"\1", key)
+        url = "https://%s.push.ft07.com/send/%s.send" % (uid, key)
+    else:
+        url = "https://sctapi.ftqq.com/%s.send" % key
+    title = re.sub(r"[\r\n]+", " ", title).strip()
+    if len(content) > 30000:
+        content = content[:30000] + "\n...(内容过长已截断)"
+    try:
+        response = requests.post(url, data={"title": title, "desp": content}, timeout=15)
+        payload = response.json()
+        if payload.get("code") == 0:
+            log("📢 Server酱 推送成功")
+            return True
+        log("📢 Server酱 推送失败: %s" % str(payload.get("message", ""))[:80])
+    except Exception as error:
+        log("📢 Server酱 推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _dingtalk_notify(title, content):
+    """钉钉群机器人推送；未配置 DINGTALK_WEBHOOK 则跳过。
+
+    · 关键词模式：机器人安全设置选「自定义关键词」时，标题里带该词即可
+    · 加签模式：另配 DINGTALK_SECRET，自动拼 timestamp + sign（HMAC-SHA256→Base64→URL 编码）
+    """
+    url = os.getenv("DINGTALK_WEBHOOK", "").strip()
+    if not url:
+        return False
+    secret = os.getenv("DINGTALK_SECRET", "").strip()
+    try:
+        if secret:
+            timestamp = str(int(time.time() * 1000))
+            sign = base64.b64encode(hmac.new(
+                secret.encode("utf-8"),
+                ("%s\n%s" % (timestamp, secret)).encode("utf-8"),
+                hashlib.sha256).digest())
+            url = "%s%stimestamp=%s&sign=%s" % (
+                url, "&" if "?" in url else "?", timestamp,
+                requests.utils.quote(sign))
+        response = requests.post(
+            url, json={"msgtype": "text", "text": {"content": "%s\n%s" % (title, content)}},
+            timeout=15)
+        payload = response.json()
+        if payload.get("errcode") == 0:
+            log("📢 钉钉推送成功")
+            return True
+        log("📢 钉钉推送失败: %s" % str(payload.get("errmsg", ""))[:80])
+    except Exception as error:
+        log("📢 钉钉推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _telegram_notify(title, content):
+    """Telegram 机器人推送；未配置 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 则跳过。
+
+    · TELEGRAM_BOT_TOKEN：@BotFather 创建机器人后给的令牌
+    · TELEGRAM_CHAT_ID：接收方会话 id（私聊、群组或频道；群/频道是负数）
+    """
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return False
+    msg = "%s\n%s" % (title, content)
+    if len(msg) > 4000:
+        msg = msg[:3900] + "\n...(内容过长已截断)"
+    try:
+        response = requests.post(
+            "https://api.telegram.org/bot%s/sendMessage" % token,
+            json={"chat_id": chat_id, "text": msg, "disable_web_page_preview": True},
+            timeout=15)
+        payload = response.json()
+        if payload.get("ok"):
+            log("📢 Telegram 推送成功")
+            return True
+        log("📢 Telegram 推送失败: %s" % str(payload.get("description", ""))[:80])
+    except Exception as error:
+        log("📢 Telegram 推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _feishu_notify(title, content):
+    """飞书（Lark）群机器人推送；未配置 FEISHU_WEBHOOK 则跳过。
+
+    FEISHU_WEBHOOK 支持两种形态：
+      · 完整 webhook URL：https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+      · 仅 hook token：xxxx（自动补全 URL）
+    配置 FEISHU_SECRET（机器人安全设置选「签名校验」）时自动加签：
+      timestamp + sign = base64(HMAC-SHA256(key=f"{timestamp}\n{secret}", msg=""))
+    """
+    raw = os.getenv("FEISHU_WEBHOOK", "").strip()
+    if not raw:
+        return False
+    url = raw if raw.startswith("http") else (
+        "https://open.feishu.cn/open-apis/bot/v2/hook/" + raw)
+    payload = {"msg_type": "text", "content": {"text": "%s\n%s" % (title, content)}}
+    secret = os.getenv("FEISHU_SECRET", "").strip()
+    if secret:
+        timestamp = str(int(time.time()))
+        string_to_sign = "%s\n%s" % (timestamp, secret)
+        sign = base64.b64encode(hmac.new(
+            string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()).decode("utf-8")
+        payload["timestamp"] = timestamp
+        payload["sign"] = sign
+    try:
+        response = requests.post(url, json=payload, timeout=15)
+        data = response.json()
+        if data.get("code") == 0 or data.get("StatusCode") == 0:
+            log("📢 飞书推送成功")
+            return True
+        log("📢 飞书推送失败: %s" % str(data.get("msg") or data.get("StatusMessage") or "")[:80])
+    except Exception as error:
+        log("📢 飞书推送异常: %s" % str(error)[:80])
+    return False
+
+
+def _ql_base():
+    """青龙面板地址：QL_URL / QL_BASE_URL 显式指定，默认本机 5700。"""
+    return (os.environ.get("QL_URL", "").strip() or os.environ.get("QL_BASE_URL", "").strip()
+            or "http://127.0.0.1:5700").rstrip("/")
+
+
+def _ql_open_token():
+    """新版青龙（2.18+）：用「应用授权」的 client_id/secret 换令牌。"""
+    cid = os.environ.get("QL_CLIENT_ID", "").strip()
+    sec = os.environ.get("QL_CLIENT_SECRET", "").strip()
+    if not (cid and sec):
+        return ""
+    try:
+        response = requests.get(
+            _ql_base() + "/open/auth/token",
+            params={"client_id": cid, "client_secret": sec}, timeout=15)
+        return ((response.json() or {}).get("data") or {}).get("token", "")
+    except Exception:
+        return ""
+
+
+def _ql_notify(title, content):
+    """青龙面板自带的默认通知渠道；未配置或非青龙环境则跳过。
+
+    ① 新版：QL_CLIENT_ID / QL_CLIENT_SECRET → GET /open/auth/token → PUT /open/system/notify
+    ② 旧版：QL_TOKEN，或读 $QL_DIR/config/auth.json 与 $QL_DIR/data/config/auth.json 的 token
+    """
+    payload = {"title": title, "content": content}
+    base = _ql_base()
+    open_tok = _ql_open_token()
+    if open_tok:
         try:
-            requests.post("https://www.pushplus.plus/send",
-                          json={"token": token, "title": title, "content": raw, "template": "txt"}, timeout=15)
+            response = requests.put(
+                base + "/open/system/notify", json=payload,
+                headers={"Authorization": "Bearer " + open_tok}, timeout=15)
+            data = response.json() if response.content else {}
+            if response.status_code == 200 and str(data.get("code")) in ("200", "0"):
+                log("📢 青龙通知推送成功（应用授权）")
+                return True
+            log("📢 青龙通知（应用授权）失败：HTTP %s %s"
+                % (response.status_code,
+                   str(data.get("message") or data.get("msg") or "")[:80]))
         except Exception as error:
-            log("⚠️ PushPlus 推送失败: %s" % error)
+            log("📢 青龙通知（应用授权）异常: %s" % str(error)[:80])
+    ql_dir = os.environ.get("QL_DIR", "").strip() or "/ql"
+    token = os.environ.get("QL_TOKEN", "").strip()
+    if not token:
+        for rel in (os.path.join("config", "auth.json"),
+                    os.path.join("data", "config", "auth.json")):
+            try:
+                token = json.load(open(os.path.join(ql_dir, rel),
+                                       encoding="utf-8")).get("token", "")
+                if token:
+                    break
+            except Exception:
+                token = ""
+    if not token:
+        return False
+    for path in ("/api/system/notify", "/api/system/message"):
+        for use_query in (False, True):
+            try:
+                url = base + path + (("?token=" + token) if use_query else "")
+                headers = {} if use_query else {"Authorization": "Bearer " + token}
+                response = requests.post(url, json=payload, headers=headers, timeout=15)
+                data = response.json() if response.content else {}
+                if response.status_code == 200 and str(data.get("code")) in ("200", "0"):
+                    log("📢 青龙通知推送成功")
+                    return True
+            except Exception:
+                continue
+    log("📢 青龙通知推送失败（面板可能未配置通知渠道或路由不同）")
+    return False
+
+
+def notify(text, title="WorkBuddy AI 每日活跃与等级任务"):
+    """推送到所有已配置的渠道；都没配则打一行说明（不影响任务结果）。"""
+    results = [
+        _pushplus_notify(title, text),     # PushPlus
+        _wecom_notify(title, text),        # 企业微信
+        _bark_notify(title, text),         # Bark (iOS)
+        _wxpusher_notify(title, text),     # WxPusher (微信)
+        _serverchan_notify(title, text),   # Server酱 (微信)
+        _dingtalk_notify(title, text),     # 钉钉
+        _telegram_notify(title, text),     # Telegram
+        _feishu_notify(title, text),       # 飞书
+        _ql_notify(title, text),           # 青龙面板默认通知
+    ]
+    if not any(results):
+        log("ℹ️ 未配置推送渠道（PLUSPLUS_TOKEN / WECOM_WEBHOOK / BARK_URL / "
+            "WXPUSHER_APP_TOKEN+WXPUSHER_UID / SERVERCHAN_SENDKEY / DINGTALK_WEBHOOK / "
+            "TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID / FEISHU_WEBHOOK(+FEISHU_SECRET) / "
+            "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
+    return any(results)
 
 
 def main():

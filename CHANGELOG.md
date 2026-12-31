@@ -1,5 +1,20 @@
 # 更新日志
 
+## v73（2026-12-31）
+
+### 新增：国际版补齐多渠道推送（#78）
+
+- `workbuddy_intl_daily.py` 的 `notify()` 从「企业微信 + PushPlus」扩展为国内版全套渠道：PushPlus、企业微信、Bark、WxPusher、Server酱、钉钉（`DINGTALK_SECRET` 加签）、Telegram（`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`）、飞书（`FEISHU_WEBHOOK` + `FEISHU_SECRET` 加签）、青龙面板默认通知（`QL_CLIENT_ID` + `QL_CLIENT_SECRET` / `QL_TOKEN`）
+  - 飞书加签按官方算法：`timestamp` + `sign = base64(HMAC-SHA256(key=f"{timestamp}\n{secret}", msg=""))`
+  - 企业微信新增 `WECOM_WEBHOOK`（完整 URL 或仅 key），旧变量 `QYWX_TOKEN` / `WECHAT_WEBHOOK` 继续兼容
+  - 每个渠道独立判断配置、独立容错，配了哪个推哪个；单个渠道失败只打日志，不影响签到/活跃结果
+  - `notify()` 返回是否至少有一个渠道推送成功
+- `.github/workflows/workbuddy.yml`：国际版步骤在 v69 已透传 `BARK_URL` / `WXPUSHER_*` / `SERVERCHAN_SENDKEY` / `WECOM_WEBHOOK` / `DINGTALK_*` / `TELEGRAM_*` / `FEISHU_*` / `QL_*`；本次补齐 `QYWX_TOKEN`、`WECHAT_WEBHOOK`、`NO_NOTIFY`，国际版推送变量与国内版对齐
+- README：国际版环境变量表补齐全部推送渠道与说明；Actions Secrets 表补充旧版企业微信变量与 `NO_NOTIFY`
+- 回归测试：新增 12 个用例（Telegram、飞书加签/仅 hook token、Bark、WxPusher 多 UID 与未送达判定、Server酱 sctp 路由、钉钉加签、企业微信 URL/key 与旧变量、未配置跳过、8 渠道扇出、workflow 变量透传）；`pytest` 320 passed
+- 脚本版本 v3.67
+
+
 ## v72（2026-12-31）
 
 ### 修复：短信登录 12155「验证码请求频繁」（#79）

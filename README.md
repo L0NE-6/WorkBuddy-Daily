@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v72**（2026-12-31） · 最新更新：修复短信登录 12155「验证码请求频繁」提示（实为出口 IP 限流）；登录工具新增 `--browser` 浏览器授权登录（不发短信）
+> 当前版本：**v73**（2026-12-31） · 最新更新：国际版补齐多渠道推送（Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / Telegram / 飞书加签 / 青龙默认通知）
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -104,6 +104,22 @@ python workbuddy_intl_daily.py --only 1             # 只跑第一个账号
 | `WORKBUDDY_TOKEN` | 单账号兜底（国际版登录态） |
 | `WORKBUDDY_INTL_MODELS` | 可选，保活模型链，逗号分隔；默认官方免费的四个 |
 | `WORKBUDDY_INTL_TOKENS`（获取） | 纯 OAuth 账号（Google / GitHub / X）用 `python workbuddy_intl_login.py` 走设备授权登录，免手机号 |
+| `PLUSPLUS_TOKEN` | 可选，PushPlus 推送（兼容 `PUSHPLUS_TOKEN` 别名） |
+| `WECOM_WEBHOOK` | 可选，企业微信群机器人（完整 URL 或仅 key；兼容旧变量 `QYWX_TOKEN` / `WECHAT_WEBHOOK`） |
+| `BARK_URL` | 可选，Bark 推送（iOS），如 `https://api.day.app/xxxxxxxx` |
+| `WXPUSHER_APP_TOKEN` | 可选，WxPusher 应用令牌（`AT_` 开头），在 wxpusher.zjiecode.com 创建应用后获得 |
+| `WXPUSHER_UID` | 可选，WxPusher 用户 UID（`UID_` 开头），多个用逗号/分号分隔 |
+| `SERVERCHAN_SENDKEY` | 可选，Server酱 微信推送；`sctp` 开头自动走方糖专属通道 |
+| `DINGTALK_WEBHOOK` | 可选，钉钉群机器人 webhook（安全设置：自定义关键词或加签） |
+| `DINGTALK_SECRET` | 可选，钉钉加签密钥（机器人选「加签」时必填） |
+| `TELEGRAM_BOT_TOKEN` | 可选，Telegram 机器人令牌（@BotFather） |
+| `TELEGRAM_CHAT_ID` | 可选，Telegram 接收会话 id（私聊/群/频道） |
+| `FEISHU_WEBHOOK` | 可选，飞书群机器人 webhook（完整 URL 或仅 hook token） |
+| `FEISHU_SECRET` | 可选，飞书加签密钥（机器人安全设置选「签名校验」时填） |
+| `QL_CLIENT_ID` + `QL_CLIENT_SECRET` | 可选，青龙面板默认通知（同国内版；`QL_URL` / `QL_DIR` / `QL_TOKEN` 可显式指定） |
+| `NO_NOTIFY` | 可选，设 `1` 关闭国际版推送 |
+
+> 以上推送渠道配了哪个推哪个；飞书 `FEISHU_SECRET` 按官方签名算法加签，钉钉 `DINGTALK_SECRET` 自动拼 `timestamp` + `sign`。
 
 > ⚠️ 国际版登录态与国内版不通用：`workbuddy.ai` 的令牌在 `copilot.tencent.com` 刷不了，反之亦然。
 >
@@ -165,6 +181,8 @@ pip3 install requests
 | `SERVERCHAN_SENDKEY` | ⬜ | 可选，Server酱 微信推送（[官网](https://sct.ftqq.com) 免费获取，免费额度每天 5 条）。`sctp` 开头的是方糖专属通道，脚本会自动切到对应域名 |
 | `WORKBUDDY_NOTIFY` | ⬜ | 可选，推送策略：`always`（默认，每次运行都推）/ `fail`（仅本轮有异常时推：签到未确认、账号异常中断）/ `0`（关闭推送） |
 | `WECOM_WEBHOOK` | ⬜ | 可选，企业微信群机器人 webhook（或仅 key） |
+| `WECHAT_WEBHOOK` / `QYWX_TOKEN` | ⬜ | 可选，国际版旧版企业微信机器人变量（完整 URL 或仅 key）；新配置直接用 `WECOM_WEBHOOK` 即可 |
+| `NO_NOTIFY` | ⬜ | 可选，国际版设 `1` 关闭推送 |
 | `DINGTALK_WEBHOOK` | ⬜ | 可选，钉钉群机器人 webhook（安全设置：自定义关键词或加签） |
 | `DINGTALK_SECRET` | ⬜ | 可选，钉钉加签密钥（机器人选「加签」时必填） |
 | `TELEGRAM_BOT_TOKEN` | ⬜ | 可选，Telegram 机器人令牌（@BotFather） |
@@ -853,7 +871,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v72`（2026-12-31，修复短信登录 12155 出口 IP 限流提示 + 登录工具 `--browser` 浏览器授权登录）· **脚本版本**：`v3.66` · **登录工具**：`v2.2`
+- **当前发布版**：`v73`（2026-12-31，国际版补齐 Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / Telegram / 飞书加签 / 青龙默认通知，工作流透传全部推送变量）· **脚本版本**：`v3.67` · **登录工具**：`v2.2`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 
