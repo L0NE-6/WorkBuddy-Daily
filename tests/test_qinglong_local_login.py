@@ -354,5 +354,21 @@ class TokenPoolOverwriteTests(unittest.TestCase):
             self.assertEqual(new_rotated_rt, saved["phone1"]["refresh_token"])
 
 
+class CmdSendRateLimitTests(unittest.TestCase):
+    def test_12155_hint_mentions_egress_ip_and_browser_login(self):
+        resp = FakeResp({"code": 12155, "msg": "12155:验证码请求频繁，请稍后再试"})
+        resp.status_code = 429
+        buf = io.StringIO()
+        with mock.patch.object(QL.requests, "post", return_value=resp), \
+                contextlib.redirect_stdout(buf):
+            rc = QL.cmd_send("13800138000")
+        out = buf.getvalue()
+        self.assertEqual(1, rc)
+        self.assertIn("出口 IP", out)
+        self.assertIn("12155", out)
+        self.assertIn("--browser", out)
+        self.assertNotIn("13800138000", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v71**（2026-12-29） · 最新更新：新增活动中心（通用活动任务领奖 + 官方 banner 自动发现活动码 + 通用抽奖）；新增 `wb_finder_follow` 任务识别
+> 当前版本：**v72**（2026-12-31） · 最新更新：修复短信登录 12155「验证码请求频繁」提示（实为出口 IP 限流）；登录工具新增 `--browser` 浏览器授权登录（不发短信）
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -244,18 +244,36 @@ Actions → 左侧选 **🌱 WorkBuddy Daily** → **Run workflow** → 选 `mai
 
 ---
 
-## 🔐 登录工具：短信验证码获取 Token
+## 🔐 登录工具：短信验证码 / 浏览器授权获取 Token
 
 > 没有 AT/RT？用这个工具**一条命令**拿到。
 
 ```bash
-python workbuddy_login.py                    # 交互式登录（推荐）
+python workbuddy_login.py                    # 交互式短信登录
 python workbuddy_login.py 13800000000        # 指定手机号
 python workbuddy_login.py 13800000000 123456 # 指定手机号+验证码（跳过等待）
+python workbuddy_login.py --browser          # 浏览器授权登录（不发短信；12155 限流时用）
 python workbuddy_login.py --verify           # 登录后额外验证 RT 是否可用
+python workbuddy_login.py --retry 0          # 关闭 12155/429 自动重试（默认等 60 秒重试 1 次）
 ```
 
 **流程**：输入手机号 → 自动发送短信验证码 → 输入收到的验证码 → 服务端直接下发 Token → 本地校验 AT/RT 结构 → 输出 `手机号:AT:RT`。RT 不是合法 JWT 时会直接拒绝输出，不会把坏凭据写进变量。
+
+浏览器授权模式（`--browser`）：脚本向官方申请插件授权链接 → 在浏览器打开并用微信扫码/官方页面登录 → 脚本轮询拿到 AT/RT 并输出同一行 `手机号:AT:RT`；全程不发短信，支持 `--no-open`（只打印链接）与 `--timeout`（默认等待 300 秒）。
+
+### ⚠️ 12155「验证码请求频繁」到底是什么？
+
+`12155`（HTTP 429）是**出口 IP 限流**，不是你这个手机号最近发过验证码：
+
+- 服务端在**手机号校验之前**就按来源 IP 拒绝：空手机号返回 `10001 phone is required`；非法号码（如 `1`，不可能收到短信）在未限流的 IP 上会走到 Keycloak 校验（`keycloak SPI returned status=400`），连续请求后同一 IP 开始返回 `12155`，过一会儿/换一个出口 IP 又恢复。
+- 同一个出口 IP 上任何人请求过验证码都会占配额，所以**共享出口**（代理/VPN、公司/校园网 NAT、GitHub Actions 共享 runner IP）很容易出现「自己没发过却提示频繁」。
+- 插件接口 `/v2/plugin/login/send-sms` 本身不需要图形验证码 / captcha token / device token；网页登录页的滑块验证码属于另一套 OneID 登录接口（`/signin/phone/sms`），与插件登录无关。纯 HTTP 侧没有「补个验证码参数」的解法。
+
+**处理方式（按优先级）：**
+
+1. **不发短信**：`python workbuddy_login.py --browser`，用浏览器完成官方授权/扫码登录，不受短信接口 IP 限流影响。
+2. **换出口 IP**：关掉代理/VPN，或切手机热点后重试；GitHub Actions 共享 IP 属于高频共享出口，建议在本机登录后把 `手机号:AT:RT` 填进 Secret。
+3. **等待重试**：等 60 秒以上再试，不要连续点击。脚本默认在 12155/429 时等待 60 秒自动重试 1 次（`--retry N` / `--retry-wait 秒` 可调，`--retry 0` 关闭）。
 
 ```
 ╔══════════════════════════════════════════════╗
@@ -268,7 +286,9 @@ python workbuddy_login.py --verify           # 登录后额外验证 RT 是否�
   📱 请输入收到的验证码: ******
 [3/5] 提交登录...
   ✅ 登录成功!
-[4/5] 解析凭据...
+[4/5] 校验凭据结构...
+  ✅ AT: JWT typ=Bearer length=...
+  ✅ RT: JWT typ=Offline length=...
   ✅ 身份: 13800000000 | AT 过期: 2026-12-11 08:30
 [5/5] 完成!
 
@@ -284,7 +304,7 @@ python workbuddy_login.py --verify           # 登录后额外验证 RT 是否�
 
 > 💡 拿到这行 `手机号:AT:RT` 后，直接粘贴到青龙的 `WORKBUDDY_REFRESH_TOKEN` 变量或 GitHub Secrets 即可，主脚本会自动续期、永不过期。若登录工具提示 RT 结构无效，先不要复制任何内容，重新登录或反馈脱敏后的长度/字段信息。
 >
-> 🛠️ **实现说明**：走官方**插件登录接口** `/v2/plugin/login/send-sms` 与 `/v2/plugin/login/token`，由服务端直接下发 `accessToken` / `refreshToken`，**不再解析 Keycloak 登录页表单**；输出前还会校验 JWT 三段结构、typ 和国内签发域，避免 `12153 token format error` 被带到后续任务。
+> 🛠️ **实现说明**：短信登录走官方**插件登录接口** `/v2/plugin/login/send-sms` 与 `/v2/plugin/login/token`；浏览器授权登录走 `POST /v2/plugin/auth/state?platform=workbuddy` → 浏览器打开 `authUrl` → 轮询 `GET /v2/plugin/auth/token?state=...`（等待中返回 `11217`），由服务端直接下发 `accessToken` / `refreshToken`，**不再解析 Keycloak 登录页表单**；输出前还会校验 JWT 三段结构、typ 和国内签发域，避免 `12153 token format error` 被带到后续任务。
 
 ---
 ## 🐧 青龙本地登录
@@ -302,7 +322,7 @@ task qinglong_local_login.py -- login
 
 **流程**：第 1 步向 `WORKBUDDY_PHONE` 对应账号发送验证码 → 收到短信后把验证码写入受保护文件，并通过 `WORKBUDDY_SMS_CODE_FILE` 提供给第 2 步；也支持 `WORKBUDDY_SMS_CODE` 或 stdin。服务端下发 Token 后会先刷新并校验 AT/RT，再写入 `WORKBUDDY_STATE_DIR`（未设置时用脚本同级目录）下的 `wb_credential.txt`（文件权限 `0600`，日志只打掩码）。若面板配了 `QL_CLIENT_ID` / `QL_CLIENT_SECRET`，会自动把凭据写进环境变量 `WORKBUDDY_REFRESH_TOKEN`（多账号：同一手机号覆盖、不同手机号保留）并删除本地临时文件；没配的话，把 `wb_credential.txt` 里那行 `手机号:AT:RT` 手动贴进变量即可。
 
-> ⚠️ 验证码、AT、RT 一律不打进日志；两次调用之间不要超过 300 秒，否则验证码过期要重发。验证码发送过于频繁会被上游限流，等 60 秒再试。
+> ⚠️ 验证码、AT、RT 一律不打进日志；两次调用之间不要超过 300 秒，否则验证码过期要重发。`12155`（HTTP 429）是**出口 IP 限流**，不是该手机号发送次数超限：等 60 秒以上或换网络再试；也可在本机用 `python workbuddy_login.py --browser` 浏览器授权登录（不发短信），把输出的 `手机号:AT:RT` 填进 `WORKBUDDY_REFRESH_TOKEN`。
 
 ---
 
@@ -310,10 +330,11 @@ task qinglong_local_login.py -- login
 
 > 目标：拿到一行 `手机号:AT:RT`，其中 AT / RT 都是 **`eyJ` 开头的明文 JWT**。
 
-### ✅ 方式 A（推荐）：短信验证码登录工具
+### ✅ 方式 A（推荐）：登录工具（短信 / 浏览器授权）
 
 ```bash
-python workbuddy_login.py
+python workbuddy_login.py            # 短信验证码登录
+python workbuddy_login.py --browser  # 短信 12155 限流时：浏览器授权/扫码登录，不发短信
 ```
 
 走官方插件登录接口，由**服务端直接下发明文** `accessToken` / `refreshToken`，跑完直接输出一行可粘贴的 `手机号:AT:RT`。不受下面「加密信封」影响 👇
@@ -832,7 +853,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v71`（2026-12-29，新增活动中心：通用活动任务 + 活动码自动发现 + 通用抽奖）· **脚本版本**：`v3.65` · **登录工具**：`v2.1`
+- **当前发布版**：`v72`（2026-12-31，修复短信登录 12155 出口 IP 限流提示 + 登录工具 `--browser` 浏览器授权登录）· **脚本版本**：`v3.66` · **登录工具**：`v2.2`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 

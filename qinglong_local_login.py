@@ -164,8 +164,15 @@ def cmd_send(phone):
     msg = str(d.get("msg") or d.get("message") or "未知错误")
     log("❌ 发送失败：%s" % mask(msg, 40, 0))
     low = msg.lower()
-    if "频繁" in msg or "frequent" in low or "too many" in low:
-        log("   💡 发送过于频繁，等 60 秒再试，别连续点")
+    code = str(d.get("code") or "")
+    if (code == "12155" or "12155" in msg or r.status_code == 429
+            or "验证码请求频繁" in msg or "频繁" in msg
+            or "frequent" in low or "too many" in low):
+        log("   💡 12155 是出口 IP 限流（HTTP 429），不是这个手机号发送次数超限：")
+        log("      服务端在手机号校验之前就按来源 IP 拒绝；共享出口（代理/VPN、机房 NAT）")
+        log("      上其他人请求过验证码，也会占用同一个 IP 配额。")
+        log("   💡 等 60 秒以上再试或换网络；也可在本机跑 python workbuddy_login.py --browser")
+        log("      浏览器授权登录（不发短信），把输出的 手机号:AT:RT 填进 WORKBUDDY_REFRESH_TOKEN")
     elif "keycloak" in low or r.status_code == 400:
         log("   💡 号码格式或该号不支持短信登录")
     return 1

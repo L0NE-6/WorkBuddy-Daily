@@ -1,5 +1,20 @@
 # 更新日志
 
+## v72（2026-12-31）
+
+### 修复：短信登录 12155「验证码请求频繁」（#79）
+
+- **根因**：`12155`（HTTP 429）是**出口 IP 维度限流**，不是该手机号发送次数超限。服务端在手机号校验之前就按来源 IP 拒绝：空手机号返回 `10001 phone is required`；非法号码（如 `1`，不可能收到短信）在未限流的 IP 上会走到 Keycloak 校验（`keycloak SPI returned status=400`），连续请求后同一 IP 即返回 `12155`，过一会儿/换出口 IP 后恢复。共享出口（代理/VPN、公司/校园网 NAT、GitHub Actions 共享 runner IP）上其他人请求过验证码也会占用同一个 IP 配额。插件接口 `/v2/plugin/login/send-sms` 不需要图形验证码 / captcha token / device token；网页登录页的滑块验证码属于另一套 OneID 接口（`/signin/phone/sms`），与插件登录无关。
+- `workbuddy_login.py`（v2.2）：
+  - 12155 / HTTP 429 输出可操作提示：说明是出口 IP 限流（不是手机号超限）、建议关闭代理/换网络、等 60 秒，并指向 `--browser` 浏览器授权登录
+  - 新增 `--browser`（别名 `--web`）：走官方插件设备授权 `POST /v2/plugin/auth/state?platform=workbuddy` → 浏览器打开 `authUrl`（微信扫码/官方页面登录）→ 轮询 `GET /v2/plugin/auth/token?state=...`（等待中返回 `11217`）拿 AT/RT，不发短信、不受短信 IP 限流影响；支持 `--no-open` / `--timeout`，复用 AT/RT 结构校验与 `wb_login_result.json` 落盘（新增 `method` 字段）
+  - 新增 `--retry`（默认 1）/ `--retry-wait`（默认 60 秒）：12155/429 时等待后自动重试，`--retry 0` 关闭
+- `qinglong_local_login.py`：`cmd_send` 对 12155/429 给出同样的出口 IP 限流说明，并提示在本机用 `--browser` 登录后把 `手机号:AT:RT` 填进 `WORKBUDDY_REFRESH_TOKEN`
+- README：补充 12155 根因说明、`--browser` 用法、重试参数与青龙登录提示
+- 回归测试：新增 9 个用例（12155 提示、等待重试成功、HTTP 429 无 12155、keycloak 400 提示、浏览器授权轮询落盘、无效 RT 拒绝、授权会话失败、轮询业务错误、青龙 `cmd_send` 提示）；`pytest` 308 passed
+- 脚本版本 v3.66
+
+
 ## v71（2026-12-29）
 
 ### 新增：活动中心（通用活动任务 + 活动码自动发现 + 通用抽奖）
