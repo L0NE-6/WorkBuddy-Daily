@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.68
+🌱 WorkBuddy Daily - 全能签到脚本 v3.69
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -5776,6 +5776,12 @@ ANNUAL_REPORT_HEADERS = {
 # ---- 活动中心（通用活动任务 / 领奖 / 抽奖）----
 CAMPAIGN_CENTER_DEFAULT_CODES = ("campaign_annual_2026", "campaign_202612")
 CAMPAIGN_PAID_TITLE_HINTS = ("开通", "升级", "加购", "付费", "购买", "续费", "会员")
+# 部分活动码只是活动容器，抽奖奖池按档位拆成独立 code（实测 campaign_202612 查
+# /lottery/profile 返回 HTTP 400 code=1 unknown code；campaign_202612_year / _month
+# 返回 200 code=0 且各自带 chances）。抽奖时逐个奖池码尝试。
+CAMPAIGN_LOTTERY_POOLS = {
+    "campaign_202612": ("campaign_202612_year", "campaign_202612_month"),
+}
 
 
 def _annual_report_req(s, method, path, body=None, retries=2):
@@ -5893,11 +5899,21 @@ def _campaign_agree(s, camp, log, label="活动"):
     return False
 
 
+def _campaign_lottery_pools(camp):
+    """返回活动对应的奖池码列表；未配置映射时奖池就是活动本身。"""
+    pools = CAMPAIGN_LOTTERY_POOLS.get(camp)
+    if not pools:
+        return (camp,)
+    valid = tuple(pool for pool in pools if _campaign_code_ok(pool))
+    return valid or (camp,)
+
+
 def _campaign_lottery_draw(s, camp, log, label="年度报告", agree_label=None):
     """通用活动抽奖：读 /lottery/profile → balance>0 → /lottery/wheel/draw。
 
     client_token 作幂等键；12330/12352 补同意重试一次；12337/12338 重试一次（同一 token）；
     12332 次数不足、12333 已领取、12331 活动结束、12334/12354 无权限均记日志不抛异常。
+    profile 返回 HTTP 400 code=1（code 不是有效奖池）降级为「无抽奖池」，不刷 ⚠️ 警告。
     返回中奖奖品名，未抽/失败返回 None。年度报告与活动中心共用这一套逻辑。
     """
     q = "?activity_code=" + camp
@@ -5908,6 +5924,8 @@ def _campaign_lottery_draw(s, camp, log, label="年度报告", agree_label=None)
     if not (st == 200 and pf.get("code") in (0, None)):
         if pf.get("code") == 12331:
             log("   ⏭️%s抽奖: 活动已结束（12331）" % label)
+        elif st == 400 and pf.get("code") == 1:
+            log("   🎰%s: 无抽奖池（%s 无效）" % (label, camp))
         else:
             log("   ⚠️%s: 读取抽奖次数失败（HTTP %s code=%s）"
                 % (label, st, pf.get("code")))
@@ -6038,7 +6056,8 @@ def t_campaign_center(s, uid, nick, log):
 
     活动码来自内置列表、WORKBUDDY_CAMPAIGN_CODES 与官方 banner 自动发现；
     /config 的 in_period=false 直接跳过；付费/会员类任务只读跳过，不调 claim；
-    need_view 且未 viewed 的任务只打点 viewed（不算完成）。
+    need_view 且未 viewed 的任务只打点 viewed（不算完成）；
+    抽奖按 CAMPAIGN_LOTTERY_POOLS 的奖池码逐个尝试，年度报告抽奖由 t_annual_report 统一处理。
     """
     codes = _campaign_codes(s)
     if not codes:
@@ -6129,10 +6148,15 @@ def t_campaign_center(s, uid, nick, log):
                     % (camp, task_code, st, ccode,
                        str(cp.get("msg") or cp.get("message") or "")[:60]))
 
-        prize = _campaign_lottery_draw(s, camp, log, "活动[%s]" % camp,
-                                       "活动[%s]" % camp)
-        if prize:
-            prizes.append((camp, prize))
+        if camp == ANNUAL_REPORT_CAMPAIGN:
+            # 年度报告活动由 t_annual_report 统一上报并抽奖，活动中心不重复读 profile
+            continue
+        for pool in _campaign_lottery_pools(camp):
+            pool_label = ("活动[%s]奖池[%s]" % (camp, pool)
+                          if pool != camp else "活动[%s]" % camp)
+            prize = _campaign_lottery_draw(s, pool, log, pool_label, pool_label)
+            if prize:
+                prizes.append((camp, prize))
     return prizes or None
 
 

@@ -5015,13 +5015,17 @@ class CampaignCenterTests(unittest.TestCase):
 
     def _module(self, default_codes=("campaign_test",)):
         return load_functions(
-            "t_campaign_center", "_campaign_codes", "_campaign_banner_codes",
-            "_campaign_code_ok", "_campaign_in_period", "_campaign_task_is_paid",
-            "_campaign_agree", "_campaign_lottery_draw", "_annual_report_req",
-            "api_retry",
+            "t_campaign_center", "t_annual_report", "_campaign_codes",
+            "_campaign_banner_codes", "_campaign_code_ok",
+            "_campaign_in_period", "_campaign_task_is_paid", "_campaign_agree",
+            "_campaign_lottery_pools", "_campaign_lottery_draw",
+            "_annual_report_req", "api_retry",
             BASE="https://www.workbuddy.cn",
             CAMPAIGN_CENTER_DEFAULT_CODES=default_codes,
             CAMPAIGN_PAID_TITLE_HINTS=assignment_value("CAMPAIGN_PAID_TITLE_HINTS"),
+            CAMPAIGN_LOTTERY_POOLS=assignment_value("CAMPAIGN_LOTTERY_POOLS"),
+            ANNUAL_REPORT_CAMPAIGN=assignment_value("ANNUAL_REPORT_CAMPAIGN"),
+            ANNUAL_REPORT_TASK=assignment_value("ANNUAL_REPORT_TASK"),
             ANNUAL_REPORT_RETRY_GAP=0,
             ANNUAL_REPORT_HEADERS=assignment_value("ANNUAL_REPORT_HEADERS"),
             os=os, re=re, parse_qs=parse_qs, urlparse=urlparse,
@@ -5173,3 +5177,94 @@ class CampaignCenterTests(unittest.TestCase):
                 session, "uid", "nick", logs.append)
         self.assertTrue(any("12304" in line for line in logs))
         self.assertTrue(any("12331" in line for line in logs))
+
+    def test_campaign_pools_try_year_then_month_and_draw_winner_pool(self):
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 1}}}),
+            FakeResponse(200, {"code": 0, "data": {
+                "prize_name": "月付奖品", "credit_amount": 66, "balance_after": 0}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            prizes = self._module(("campaign_202612",))["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        self.assertEqual([("campaign_202612", "月付奖品")], prizes)
+        profiles = [url for m, url, _kw in session.calls
+                    if m == "GET" and "/lottery/profile" in url]
+        self.assertEqual([
+            "https://www.workbuddy.cn/portal/activity/lottery/profile?activity_code=campaign_202612_year",
+            "https://www.workbuddy.cn/portal/activity/lottery/profile?activity_code=campaign_202612_month",
+        ], profiles)
+        self.assertFalse(any(url.endswith("_code=campaign_202612")
+                             for _m, url, _kw in session.calls
+                             if "/lottery/" in url))
+        draw = [kw["json"] for m, url, kw in session.calls
+                if m == "POST" and "/lottery/wheel/draw" in url]
+        self.assertEqual(1, len(draw))
+        self.assertEqual("campaign_202612_month",
+                         draw[0]["activity_code"])
+        self.assertTrue(any("campaign_202612_year" in line and "无次数" in line
+                            for line in logs))
+        self.assertTrue(any("月付奖品" in line for line in logs))
+
+    def test_campaign_pools_both_empty_logs_no_chances_without_warning(self):
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            prizes = self._module(("campaign_202612",))["t_campaign_center"](
+                session, "uid", "nick", logs.append)
+        self.assertIsNone(prizes)
+        self.assertFalse(any("⚠️" in line for line in logs))
+        self.assertEqual(2, sum("无次数" in line for line in logs))
+        self.assertFalse(any("/lottery/wheel/draw" in url
+                             for _m, url, _kw in session.calls))
+
+    def test_invalid_lottery_code_degrades_to_no_pool_info(self):
+        module = self._module()
+        session = FakeSession([
+            FakeResponse(400, {"code": 1,
+                               "message": "unknown activity_code: campaign_bad"}),
+        ])
+        logs = []
+        prize = module["_campaign_lottery_draw"](
+            session, "campaign_bad", logs.append,
+            "活动[campaign_bad]", "活动[campaign_bad]")
+        self.assertIsNone(prize)
+        self.assertFalse(any("⚠️" in line for line in logs))
+        self.assertTrue(any("无抽奖池" in line for line in logs))
+
+    def test_campaign_center_defers_annual_report_lottery_to_annual_report(self):
+        module = self._module(default_codes=("campaign_annual_2026",))
+        session = FakeSession([
+            FakeResponse(200, {"code": 12302}),
+            FakeResponse(200, {"code": 0, "data": {"config": {"in_period": True}}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": []}}),
+            FakeResponse(200, {"code": 0, "data": {"tasks": [], "progress": [
+                {"task_code": "annual_report", "progress": 1,
+                 "completed_at": "2026-12-29T12:43:53+08:00",
+                 "claimed_at": "2026-12-29T12:43:53+08:00"}]}}),
+            FakeResponse(200, {"code": 0, "data": {"chances": {"balance": 0}}}),
+        ])
+        logs = []
+        with mock.patch.dict(os.environ, {"WORKBUDDY_CAMPAIGN_CODES": ""}):
+            module["t_campaign_center"](session, "uid", "nick", logs.append)
+            module["t_annual_report"](session, "uid", "nick", logs.append)
+        profiles = [url for _m, url, _kw in session.calls
+                    if "/lottery/profile" in url]
+        self.assertEqual(1, len(profiles))
+        self.assertIn("activity_code=campaign_annual_2026",
+                      profiles[0])
+        self.assertEqual(1, sum("无次数" in line for line in logs))
+        self.assertEqual(1, sum("年度报告抽奖" in line for line in logs))
+        self.assertFalse(any("活动[campaign_annual_2026]" in line and "抽奖" in line
+                             for line in logs))

@@ -6,7 +6,7 @@
 
 **WorkBuddy 成长中心 · 全能签到脚本 · 单文件自包含（含国际版每日活跃与只读任务状态）**
 
-> 当前版本：**v74**（2026-12-31） · 最新更新：修复多账号签到时时间预算被第 1 个账号耗尽导致后续账号被跳过（改为每账号独立预算，issue #80）
+> 当前版本：**v75**（2027-01-02） · 最新更新：修复活动中心抽奖奖池码（campaign_202612 → year/month 奖池逐个尝试）与年度报告抽奖重复检查
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -651,8 +651,9 @@ WorkBuddy 的任务和活动使用多种服务端状态，脚本统一按以下�
 | 任务列表 | `GET .../tasks?activity_code=<code>` | 读 `tasks[]` + `progress[]` |
 | 补领奖 | `POST .../tasks/<task>/claim?activity_code=<code>` | `completed_at` 有值（或 `progress >= target_count`）且未 `claimed_at` 才领；`12304/12333/12331` 等容错 |
 | 浏览打点 | `POST .../tasks/<task>/viewed?activity_code=<code>` | `need_view` 且未 `viewed_at` 才打点，仅浏览不算完成 |
-| 通用抽奖 | `GET .../lottery/profile` → `POST .../lottery/wheel/draw` | 每个在期活动 `chances.balance > 0` 才抽；复用年度报告同一套抽奖逻辑（UUID `client_token` 幂等） |
+| 通用抽奖 | `GET .../lottery/profile` → `POST .../lottery/wheel/draw` | 每个在期活动按奖池码查询（`CAMPAIGN_LOTTERY_POOLS`：`campaign_202612` → `campaign_202612_year` / `campaign_202612_month` 逐个尝试），`chances.balance > 0` 才抽；复用年度报告同一套抽奖逻辑（UUID `client_token` 幂等）；`campaign_annual_2026` 的抽奖由 `annual_report` 统一处理，活动中心不重复查 |
 
+> 🎰 **奖池码容错**：活动码不是有效奖池（profile 返回 HTTP 400 `code=1`）时按「无抽奖池」信息降级，不打 ⚠️ 警告。
 > 💳 **付费任务自动跳过**：`claim_mode=auto`、`mutex_group=paid_once` 或标题明显是开通/升级/加购/会员类的任务只读跳过，不调 claim。
 > 🎛️ 任务过滤：`WORKBUDDY_TASKS=campaign_center` 只跑活动中心；`annual_report` 仍单独控制年度报告隐藏任务。
 
@@ -871,7 +872,7 @@ available for personal users」（2026-10-07 实测口径）。脚本会**自动
 ---
 
 ## 📦 版本与发布
-- **当前发布版**：`v74`（2026-12-31，修复多账号时间预算：每账号 480 秒、总预算 = 预算 × 账号数，issue #80）· **脚本版本**：`v3.68` · **登录工具**：`v2.2`
+- **当前发布版**：`v75`（2027-01-02，修复活动中心抽奖奖池码与年度报告抽奖重复检查）· **脚本版本**：`v3.69` · **登录工具**：`v2.2`
 
 - **每次更新单独发一个 Release**：编号 `v1` → `v2` → `v3` …依次递增，**历史版本保留可下载，不覆盖、不合并**（方便回看与回退）
 

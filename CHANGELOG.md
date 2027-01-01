@@ -1,5 +1,20 @@
 # 更新日志
 
+## v75（2027-01-02）
+
+### 修复：活动中心抽奖奖池码无效（campaign_202612）与年度报告抽奖重复检查
+
+- **根因**：`campaign_202612`（2026 年终会员活动）只是活动容器，`GET /portal/activity/lottery/profile?activity_code=campaign_202612` 返回 HTTP 400 `code=1`（`unknown activity_code: campaign_202612`），真实奖池是按付费档位拆分的 `campaign_202612_year`（2026年终会员奖池_年付）/ `campaign_202612_month`（2026年终会员奖池_月付）；另外 `t_campaign_center` 与 `t_annual_report` 都对 `campaign_annual_2026` 查了一次抽奖 profile，日志出现两次「年度报告抽奖」
+- 只读实测（有效 token 账号）：`campaign_202612` → HTTP 400 `code=1`；`campaign_202612_year` / `campaign_202612_month` → HTTP 200 `code=0`、`in_period=true`、`chances.balance=0`、`rule_agreed=false`
+- `workbuddy_daily.py`：
+  - 新增 `CAMPAIGN_LOTTERY_POOLS = {"campaign_202612": ("campaign_202612_year", "campaign_202612_month")}` 与 `_campaign_lottery_pools(camp)`（未配置映射时奖池就是活动本身）
+  - `t_campaign_center` 抽奖环节按奖池码逐个尝试：`GET /lottery/profile` 有余额才用该奖池码调 `POST /lottery/wheel/draw`，日志区分 `活动[campaign_202612]奖池[campaign_202612_year]`
+  - `t_campaign_center` 跳过 `campaign_annual_2026` 的抽奖（任务领奖/浏览打点照旧），交由 `t_annual_report` 统一检查，避免重复读 profile 与重复抽奖日志
+  - `_campaign_lottery_draw` 对 profile 返回 HTTP 400 `code=1`（无效奖池码）降级为 `🎰...: 无抽奖池（<code> 无效）` 信息日志，不再打 ⚠️ 警告
+- README：活动中心抽奖说明补充奖池码映射与年度报告去重；版本行更新至 v75 / 脚本 v3.69
+- 回归测试：新增 4 个用例（`campaign_202612` 依次尝试 year/month 并用有余额的奖池抽奖、两个奖池均无次数时不打警告、无效 code 降级「无抽奖池」、活动中心与年度报告串联只查一次 profile）；`pytest` 325 passed
+- 脚本版本 v3.69
+
 ## v74（2026-12-31）
 
 ### 修复：多账号签到时第 2 个账号被时间预算跳过（#80）
